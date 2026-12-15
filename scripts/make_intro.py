@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+import audio_mix
+import insert_clip
 import lower_thirds
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -218,47 +220,80 @@ def video_duration(path):
     return float(out.strip())
 
 
-def join(intro, outro, final, lower_thirds=()):
-    offset = INTRO_SEC - XFADE_SEC
-    offset2 = offset + video_duration(SRC) - XFADE_SEC
+STEMS = ASSETS / "stems"
+INSERT_XFADE = 0.5
+
+
+def ensure_stems():
+    """Split the source audio into voice and music with Demucs (cached)."""
+    wav = STEMS / "source.wav"
+    if not (STEMS / "no_vocals.wav").exists():
+        STEMS.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(SRC), "-vn", "-ac", "2",
+                        "-ar", "44100", str(wav)], check=True)
+        tmp = OUT / "demucs"
+        subprocess.run(["python3", "-m", "demucs", "--two-stems=vocals", "-n", "htdemucs",
+                        "-d", "cpu", "-o", str(tmp), str(wav)], check=True)
+        for name in ("vocals.wav", "no_vocals.wav"):
+            (tmp / "htdemucs/source" / name).replace(STEMS / name)
+    return wav, STEMS / "vocals.wav", STEMS / "no_vocals.wav"
+
+
+def join(intro, insert_video, insert_dur, outro, audio, final, lower_thirds=()):
+    o1 = INTRO_SEC - XFADE_SEC
+    o2 = o1 + insert_dur - INSERT_XFADE
+    o3 = o2 + video_duration(SRC) - XFADE_SEC
     # Speaker lower-thirds are overlaid on the source video (its own timeline)
     lt_inputs = []
-    lt_filters = f"[1:v]settb=AVTB,fps={FPS},scale={W}:{H},setsar=1[s0];"
+    lt_filters = f"[2:v]settb=AVTB,fps={FPS},scale={W}:{H},setsar=1[s0];"
     for i, (path, start, x, y) in enumerate(lower_thirds):
-        idx = i + 2
         lt_inputs += ["-i", str(path)]
         lt_filters += (
-            f"[{idx}:v]setpts=PTS-STARTPTS+{start}/TB[lt{i}];"
+            f"[{i + 3}:v]setpts=PTS-STARTPTS+{start}/TB[lt{i}];"
             f"[s{i}][lt{i}]overlay=x={x}:y={y}:eof_action=pass:format=auto[s{i + 1}];"
         )
-    n_out = len(lower_thirds) + 2  # outro input index
+    n_out = len(lower_thirds) + 3
     fc = (
         lt_filters
-        + f"[s{len(lower_thirds)}]format=yuv420p[v1];"
+        + f"[s{len(lower_thirds)}]format=yuv420p[vs];"
         f"[0:v]settb=AVTB,fps={FPS},format=yuv420p[v0];"
-        f"[v0][v1]xfade=transition=fade:duration={XFADE_SEC}:offset={offset}[vx];"
-        f"[{n_out}:v]settb=AVTB,fps={FPS},format=yuv420p[v2];"
-        f"[vx][v2]xfade=transition=fade:duration={XFADE_SEC}:offset={offset2:.3f}[v];"
-        f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[a0];"
-        f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo[a1];"
-        f"[a0][a1]acrossfade=d={XFADE_SEC}:c1=tri:c2=tri[ax];"
-        f"[{n_out}:a]aformat=sample_rates=44100:channel_layouts=stereo[a2];"
-        f"[ax][a2]acrossfade=d={XFADE_SEC}:c1=tri:c2=tri[a]"
+        f"[1:v]settb=AVTB,fps={FPS},format=yuv420p[vi];"
+        f"[{n_out}:v]settb=AVTB,fps={FPS},format=yuv420p[vo];"
+        f"[v0][vi]xfade=transition=fade:duration={XFADE_SEC}:offset={o1:.3f}[x1];"
+        f"[x1][vs]xfade=transition=fade:duration={INSERT_XFADE}:offset={o2:.3f}[x2];"
+        f"[x2][vo]xfade=transition=fade:duration={XFADE_SEC}:offset={o3:.3f}[v]"
     )
     subprocess.run([
-        "ffmpeg", "-y", "-v", "error", "-i", str(intro), "-i", str(SRC), *lt_inputs, "-i", str(outro),
-        "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+        "ffmpeg", "-y", "-v", "error", "-i", str(intro), "-i", str(insert_video), "-i", str(SRC),
+        *lt_inputs, "-i", str(outro), "-i", str(audio),
+        "-filter_complex", fc, "-map", "[v]", "-map", f"{n_out + 1}:a",
         "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(final),
+        "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(final),
     ], check=True)
+
+
+def timeline(insert_dur):
+    o1 = INTRO_SEC - XFADE_SEC
+    o2 = o1 + insert_dur - INSERT_XFADE
+    o3 = o2 + video_duration(SRC) - XFADE_SEC
+    return o1, o2, o3, o3 + OUTRO_SEC
 
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    intro = OUT / "intro.mp4"
+    intro, outro = OUT / "intro.mp4", OUT / "outro.mp4"
     final = OUT / "Sertification_Program_2026_with_intro.mp4"
-    outro = OUT / "outro.mp4"
     render_clip(intro, INTRO_SEC, render_frame)
     render_clip(outro, OUTRO_SEC, render_outro_frame)
-    join(intro, outro, final, lower_thirds.render_all(OUT / "lower_thirds"))
+
+    src_wav, vocals, music = ensure_stems()
+    voice_lufs = audio_mix.lufs(vocals)["input_i"]
+    ins_video, ins_voice, ins_dur = insert_clip.build(OUT / "insert", float(voice_lufs))
+
+    t_voice, t_src, t_outro, total = timeline(ins_dur)
+    audio = audio_mix.mix(OUT / "soundtrack.wav", source_audio=src_wav, vocals=vocals,
+                          music=music, voice=ins_voice, t_voice=t_voice, t_src=t_src,
+                          t_outro=t_outro, total=total)
+    join(intro, ins_video, ins_dur, outro, audio, final,
+         lower_thirds.render_all(OUT / "lower_thirds"))
     print("done:", final)

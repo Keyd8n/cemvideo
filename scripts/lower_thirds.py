@@ -106,23 +106,27 @@ def render(t, texts, canvas_w):
     return img
 
 
-def render_all(out_dir):
+def render_one(texts, path):
+    """Render one animated lower-third to a transparent .mov."""
+    cw = plate_width(texts) + 2
+    cw += cw % 2
+    proc = subprocess.Popen([
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{cw}x{PLATE_H}", "-r", str(FPS), "-i", "-",
+        "-c:v", "qtrle", "-pix_fmt", "argb", str(path),
+    ], stdin=subprocess.PIPE)
+    for f in range(int(DURATION * FPS)):
+        proc.stdin.write(np.asarray(render(f / FPS, texts, cw)).tobytes())
+    proc.stdin.close()
+    if proc.wait():
+        raise SystemExit(f"ffmpeg failed on {path}")
+    return path
+
+
+def render_all(out_dir, speakers=SPEAKERS, prefix="lower_third"):
     """Render every lower-third; return [(path, start_sec, x, y), ...]."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    result = []
-    for i, (start, *texts) in enumerate(SPEAKERS, 1):
-        cw = plate_width(texts) + 2
-        cw += cw % 2
-        path = out_dir / f"lower_third_{i}.mov"
-        proc = subprocess.Popen([
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{cw}x{PLATE_H}", "-r", str(FPS), "-i", "-",
-            "-c:v", "qtrle", "-pix_fmt", "argb", str(path),
-        ], stdin=subprocess.PIPE)
-        for f in range(int(DURATION * FPS)):
-            proc.stdin.write(np.asarray(render(f / FPS, texts, cw)).tobytes())
-        proc.stdin.close()
-        if proc.wait():
-            raise SystemExit(f"ffmpeg failed on {path}")
-        result.append((path, start, POS_X, BOTTOM_Y - PLATE_H))
-    return result
+    return [
+        (render_one(texts, out_dir / f"{prefix}_{i}.mov"), start, POS_X, BOTTOM_Y - PLATE_H)
+        for i, (start, *texts) in enumerate(speakers, 1)
+    ]

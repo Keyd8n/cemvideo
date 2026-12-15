@@ -1,5 +1,7 @@
 moviepy>=2.1
 pillow
 numpy
+soundfile
 opencv-python-headless
 pymupdf
+demucs

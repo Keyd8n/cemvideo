@@ -1,4 +1,3 @@
-output/intro.mp4
-output/outro.mp4
-output/lower_thirds/
+output/*
+!output/Sertification_Program_2026_with_intro.mp4
 __pycache__/
