@@ -1,0 +1,5 @@
+moviepy>=2.1
+pillow
+numpy
+opencv-python-headless
+pymupdf
