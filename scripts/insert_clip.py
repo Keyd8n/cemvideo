@@ -14,6 +14,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import lower_thirds
+from res import H, SC, W, s
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
@@ -73,10 +74,10 @@ INSERTS = [
     },
 ]
 
-W, H, FPS = 1314, 720, 30
-SUB_FONT = ImageFont.truetype(str(FONTS / "Montserrat-Regular.ttf"), 25)
-SUB_LAST_BASELINE = 682  # matches the burned-in subtitles of the source
-SUB_LINE_H = 30
+FPS = 30
+SUB_FONT = ImageFont.truetype(str(FONTS / "Montserrat-Regular.ttf"), s(25))
+SUB_LAST_BASELINE = s(682)  # matches the burned-in subtitles of the source
+SUB_LINE_H = s(30)
 
 
 def subtitle_png(line1, line2, path):
@@ -87,10 +88,10 @@ def subtitle_png(line1, line2, path):
     for i, line in enumerate(lines):
         y = SUB_LAST_BASELINE - SUB_LINE_H * (len(lines) - 1 - i)
         x = W / 2 - d.textlength(line, font=SUB_FONT) / 2
-        sd.text((x + 1, y + 2), line, font=SUB_FONT, fill=(0, 0, 0, 200), anchor="ls",
-                stroke_width=2, stroke_fill=(0, 0, 0, 160))
+        sd.text((x + s(1), y + s(2)), line, font=SUB_FONT, fill=(0, 0, 0, 200), anchor="ls",
+                stroke_width=s(2), stroke_fill=(0, 0, 0, 160))
         d.text((x, y), line, font=SUB_FONT, fill=(255, 255, 255, 255), anchor="ls")
-    shadow = shadow.filter(ImageFilter.GaussianBlur(1.5))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(1.5 * SC))
     shadow.alpha_composite(img)
     shadow.save(path)
     return path
@@ -109,17 +110,18 @@ def probe(path):
     return float(kv["duration"]), w, h
 
 
-def frame_filter(w, h):
-    """ffmpeg filter that turns input 0 into a 1314x720 frame labelled [b0]."""
+def frame_filter(w, h, ai=False):
+    """ffmpeg filter that turns input 0 into a W x H frame labelled [b0]."""
+    sharpen = "" if ai else ",unsharp=5:5:0.6:5:5:0.0"
     if w / h >= 1.2:  # landscape: fill and crop
         return (f"[0:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={W}:{H},unsharp=5:5:0.6:5:5:0.0,setsar=1[b0];")
+                f"crop={W}:{H}{sharpen},setsar=1[b0];")
     # vertical / square: sharp clip centred over a blurred, darkened fill
     return (
         f"[0:v]fps={FPS},split[fg0][bg0];"
         f"[bg0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-        f"gblur=sigma=40,eq=brightness=-0.08:saturation=0.85[bg];"
-        f"[fg0]scale=-2:{H}:flags=lanczos,unsharp=5:5:0.4:5:5:0.0[fg];"
+        f"gblur=sigma={s(40)},eq=brightness=-0.08:saturation=0.85[bg];"
+        f"[fg0]scale=-2:{H}:flags=lanczos{'' if ai else ',unsharp=5:5:0.4:5:5:0.0'}[fg];"
         f"[bg][fg]overlay=x=(W-w)/2:y=0,setsar=1[b0];"
     )
 
@@ -133,11 +135,15 @@ def build(cfg, out_dir, voice_lufs):
     out_dir = out_dir / cfg["name"]
     out_dir.mkdir(parents=True, exist_ok=True)
     dur, cw, ch = probe(cfg["clip"])
+    # use the AI-upscaled picture (scripts/upscale.py) when rendering above 720p
+    up = ASSETS / "upscaled" / cfg["clip"].name
+    ai = SC > 1 and up.exists()
+    picture = up if ai else cfg["clip"]
     subs = [subtitle_png(a, b, out_dir / f"sub_{i}.png")
             for i, (_, _, a, b) in enumerate(cfg["subtitles"])]
 
-    inputs = ["-i", str(cfg["clip"])]
-    fc = frame_filter(cw, ch)
+    inputs = ["-i", str(picture)]
+    fc = frame_filter(cw, ch, ai)
     last = "b0"
     if cfg.get("speaker"):
         lt = lower_thirds.render_one(cfg["speaker"], out_dir / "lower_third.mov")

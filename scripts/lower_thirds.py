@@ -9,12 +9,14 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from res import s
+
 ROOT = Path(__file__).resolve().parent.parent
 FONTS = ROOT / "assets/fonts"
 
 FPS = 30
 DURATION = 7.0           # seconds each lower-third stays on screen
-POS_X, BOTTOM_Y = 48, 600  # bottom-left, kept above the burned-in subtitles
+POS_X, BOTTOM_Y = s(48), s(600)  # bottom-left, kept above the burned-in subtitles
 
 NAVY = (15, 16, 59)
 LIGHT_BLUE = (0, 149, 214)
@@ -28,17 +30,17 @@ SPEAKERS = [
     (49.9, "Rees Ethan", "Process Coach, Cement & Lime", "Tarmac, England"),
 ]
 
-F_NAME = ImageFont.truetype(str(FONTS / "Montserrat-ExtraBold.ttf"), 30)
-F_ROLE = ImageFont.truetype(str(FONTS / "Montserrat-Regular.ttf"), 20)
-F_COMP = ImageFont.truetype(str(FONTS / "Montserrat-SemiBold.ttf"), 18)
+F_NAME = ImageFont.truetype(str(FONTS / "Montserrat-ExtraBold.ttf"), s(30))
+F_ROLE = ImageFont.truetype(str(FONTS / "Montserrat-Regular.ttf"), s(20))
+F_COMP = ImageFont.truetype(str(FONTS / "Montserrat-SemiBold.ttf"), s(18))
 
-BAR_W, PAD_X, PAD_Y = 8, 26, 18
+BAR_W, PAD_X, PAD_Y = s(8), s(26), s(18)
 LINES = [  # (font, colour, y offset inside plate)
     (F_NAME, WHITE, 0),
-    (F_ROLE, WHITE, 44),
-    (F_COMP, LIGHT_BLUE, 74),
+    (F_ROLE, WHITE, s(44)),
+    (F_COMP, LIGHT_BLUE, s(74)),
 ]
-TEXT_H = 98
+TEXT_H = s(98)
 PLATE_H = TEXT_H + 2 * PAD_Y
 
 
@@ -60,7 +62,7 @@ def prog(t, start, dur):
 
 def plate_width(texts):
     d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    w = max(d.textlength(s, font=f) for s, (f, _, _) in zip(texts, LINES))
+    w = max(d.textlength(txt_, font=f) for txt_, (f, _, _) in zip(texts, LINES))
     return int(BAR_W + 2 * PAD_X + w)
 
 
@@ -85,14 +87,14 @@ def render(t, texts, canvas_w):
     if pw > 0:
         txt = Image.new("RGBA", img.size, (0, 0, 0, 0))
         td = ImageDraw.Draw(txt)
-        for i, (s, (font, col, yo)) in enumerate(zip(texts, LINES)):
+        for i, (line, (font, col, yo)) in enumerate(zip(texts, LINES)):
             p_in = ease(prog(t, 0.4 + 0.1 * i, 0.5))
             p_out = ease_in(prog(t, DURATION - 0.75, 0.3))
             a = p_in * (1 - p_out)
             if a <= 0:
                 continue
-            x = BAR_W + PAD_X - 30 * (1 - p_in)
-            td.text((x, PAD_Y + yo), s, font=font, fill=col + (int(255 * a),))
+            x = BAR_W + PAD_X - s(30) * (1 - p_in)
+            td.text((x, PAD_Y + yo), line, font=font, fill=col + (int(255 * a),))
         mask = Image.new("L", img.size, 0)
         ImageDraw.Draw(mask).rectangle((BAR_W, 0, BAR_W + pw, PLATE_H), fill=255)
         txt.putalpha(Image.fromarray(
