@@ -391,11 +391,11 @@ def fit_inserts_to_bars():
 
 
 def fit_outro_to_bars(insert_durs=None):
-    """Closing music = the group-photo audio with one bar looped, so the outro
+    """Closing music = the group-photo audio with two bars looped, so the outro
     lasts a whole number of bars (+ the crossfade); the logo card absorbs it."""
     global LOGO_SEC, OUTRO_SEC
     want = STATEMENT_SEC - 1.0 + 4.5
-    bars = round((want - XFADE_SEC) / audio_mix.BAR)
+    bars = 2 * round((want - XFADE_SEC) / (2 * audio_mix.BAR))  # loop = 2 bars
     OUTRO_SEC = round((bars * audio_mix.BAR + XFADE_SEC) * FPS) / FPS
     LOGO_SEC = OUTRO_SEC - STATEMENT_SEC + 1.0
     print(f"outro: {OUTRO_SEC:.3f}s = {bars} bars + crossfade (logo {LOGO_SEC:.2f}s)")

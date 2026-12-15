@@ -10,7 +10,8 @@ under the inserted clips, where their own voice masks it:
   it ends exactly where the original resumes. Those inserts are retimed (see
   make_intro.fit_inserts_to_bars) so that repeat is a whole number of bars;
 * the closing statement uses only ORIGINAL audio: the voice-free group-photo
-  section, one bar of it looped, then its own natural ending at the very end.
+  section, two bars of it looped (its fade-out levelled in the repeats), then
+  its own natural fade-out at the very end.
 """
 import json
 import subprocess
@@ -25,7 +26,7 @@ BAR = BAR_PERIOD / 8
 JOIN_AT, JOIN_LEN = 3.0, 0.4  # hand-over into the original, seconds into the source
 XF = 0.5                      # audio crossfade at every cut (= video crossfade)
 MUSIC_FIRST = 3.0       # the stem is (near) silent before this
-LOOP = (85.09, 85.09 + BAR)  # best one-bar loop in the clean finale (seam correlation)
+LOOP = (85.09, 85.09 + 2 * BAR)  # two bars of the clean finale (its second bar fades out)
 
 
 def load(path):
@@ -78,6 +79,32 @@ def env(n, fade_in=0, fade_out=0):
     if fade_out:
         g[-fade_out:] *= ramp(fade_out, False)
     return g
+
+
+def finale_loop(src):
+    """LOOP of the original with the editor's fade-out undone: the second bar is
+    measured against the first (same music, one bar earlier) and levelled; its
+    last, quietest moments are taken from one bar earlier instead."""
+    la, lb = LOOP
+    seg = src[int(round(la * SR)): int(round(la * SR)) + int(round(2 * BAR * SR))].copy()
+    mono = src.mean(1)
+    def db(t):
+        x = mono[int(t * SR): int((t + 0.3) * SR)]
+        return 20 * np.log10(np.sqrt((x ** 2).mean()) + 1e-9)
+    ts = np.arange(la + BAR, lb - 0.3, 0.05)
+    d = np.array([db(t) - db(t - BAR) for t in ts])
+    d = np.convolve(np.pad(d, 5, mode="edge"), np.ones(11) / 11, "valid")
+    d = np.minimum(np.minimum.accumulate(np.where(ts < 87.5, 0, np.minimum(d, 0))), 0)
+    t = la + np.arange(len(seg)) / SR
+    g = 10 ** (-np.interp(t, ts + 0.15, d, left=0, right=d[-1]) / 20)
+    seg *= g[:, None]
+    # last moments: same place in the bar, one bar earlier, at full level
+    i0, i1 = (int((x - la) * SR) for x in (lb - 0.5, lb - 0.2))
+    earlier = src[int(round(la * SR)) - int(round(BAR * SR)):][: len(seg)]
+    w = np.zeros((len(seg), 1)); w[i0:i1] = ramp(i1 - i0); w[i1:] = 1
+    seg = seg * (1 - w) + earlier * w
+    cont = src[int(round(la * SR)) - int(round(BAR * SR)) + len(seg):][:int(0.08 * SR)]
+    return seg, cont
 
 
 def mix(out_wav, *, source_audio, vocals, music, voices, src_slices, total):
@@ -133,18 +160,20 @@ def mix(out_wav, *, source_audio, vocals, music, voices, src_slices, total):
     #    natural ending exactly at the end of the video
     if tail:
         T, end_src, at = src_slices[-1]
-        la, lb = LOOP
-        n = int(round(((total - at) - (end_src - T)) / BAR))
+        la, _ = LOOP
+        loop, cont = finale_loop(src)
+        k = int(round(((total - at) - (end_src - T)) / (2 * BAR)))
         sl = lambda a, b: src[int(round(a * SR)): int(round(b * SR))]
-        parts = [sl(T, lb)] + [sl(la, lb)] * (n - 1) + [sl(la, end_src)]
-        sx = int(0.06 * SR)                      # tiny crossfade at each loop seam
-        bed = parts[0]
-        for p in parts[1:]:
+        sx = len(cont)                           # crossfade at each loop seam
+        bed = sl(T, la)
+        prev_cont = None
+        for p in [loop] * k + [sl(la, end_src)]:
             p = p.copy()
-            tail_in = src[int(round(lb * SR)):][:sx]     # what would have followed lb
-            p[:sx] = p[:sx] * ramp(sx) + tail_in * ramp(sx, False)
+            if prev_cont is not None:
+                p[:sx] = p[:sx] * ramp(sx) + prev_cont * ramp(sx, False)
             bed = np.concatenate([bed, p])
-        print(f"closing music: original, 1 bar looped {n - 1}x, ends "
+            prev_cont = cont
+        print(f"closing music: original, 2 bars looped {k}x, ends "
               f"{at + len(bed) / SR - total:+.3f}s vs video end")
         place(track, bed, at, env(len(bed), xf, 0))
 
