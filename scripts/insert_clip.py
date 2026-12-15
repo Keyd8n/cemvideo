@@ -19,13 +19,35 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 FONTS = ASSETS / "fonts"
 
+NATALIYA = ("Turchak Nataliya", "HR Project Manager, Industrial", "Podilskiy Cement JSC")
+
+# "speaker": lower-third shown from "lower_third_start" s (None = no lower-third)
+# "subtitles": (start, end, line1, line2) — timed to the pauses in the speech
 INSERTS = [
+    {
+        "name": "turchak_1",
+        "clip": ASSETS / "insert_turchak_1.mp4",
+        "speaker": NATALIYA,
+        "lower_third_start": 1.0,
+        # transcribed with Whisper (word timestamps)
+        "subtitles": [
+            (0.80, 2.60, "The goal of the project is simple,", ""),
+            (2.95, 5.80, "is to improve technical competences", "of our operators"),
+            (5.80, 8.05, "and through that", "production performance."),
+        ],
+    },
+    {
+        "name": "turchak_2",
+        "clip": ASSETS / "insert_turchak_2.mp4",
+        "speaker": None,
+        "subtitles": [
+            (0.85, 5.00, "Certification makes competences", "visible and consistent."),
+        ],
+    },
     {
         "name": "turchak",
         "clip": ASSETS / "insert_turchak.mp4",
-        "speaker": ("Turchak Nataliya", "HR Project Manager, Industrial", "Podilskiy Cement JSC"),
-        "lower_third_start": 1.0,
-        # (start, end, line1, line2) — timed to the pauses in the speech
+        "speaker": None,
         "subtitles": [
             (1.10, 5.60, "Now 8 plants take part in", "this certification"),
             (5.80, 8.45, "and we see great improvements", "at each location"),
@@ -111,27 +133,32 @@ def build(cfg, out_dir, voice_lufs):
     out_dir = out_dir / cfg["name"]
     out_dir.mkdir(parents=True, exist_ok=True)
     dur, cw, ch = probe(cfg["clip"])
-    lt = lower_thirds.render_one(cfg["speaker"], out_dir / "lower_third.mov")
-    lt_y = lower_thirds.BOTTOM_Y - lower_thirds.PLATE_H
     subs = [subtitle_png(a, b, out_dir / f"sub_{i}.png")
             for i, (_, _, a, b) in enumerate(cfg["subtitles"])]
 
-    inputs = ["-i", str(cfg["clip"]), "-i", str(lt)]
+    inputs = ["-i", str(cfg["clip"])]
+    fc = frame_filter(cw, ch)
+    last = "b0"
+    if cfg.get("speaker"):
+        lt = lower_thirds.render_one(cfg["speaker"], out_dir / "lower_third.mov")
+        lt_y = lower_thirds.BOTTOM_Y - lower_thirds.PLATE_H
+        inputs += ["-i", str(lt)]
+        fc += (
+            f"[1:v]setpts=PTS-STARTPTS+{cfg['lower_third_start']}/TB[lt];"
+            f"[b0][lt]overlay=x={lower_thirds.POS_X}:y={lt_y}:eof_action=pass[b1];"
+        )
+        last = "b1"
+    first_sub = len(inputs) // 2
     for p in subs:
         inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.3f}", "-i", str(p)]
 
-    fc = frame_filter(cw, ch) + (
-        f"[1:v]setpts=PTS-STARTPTS+{cfg['lower_third_start']}/TB[lt];"
-        f"[b0][lt]overlay=x={lower_thirds.POS_X}:y={lt_y}:eof_action=pass[b1];"
-    )
-    last = "b1"
     for i, (start, end, *_) in enumerate(cfg["subtitles"]):
         fc += (
-            f"[{2 + i}:v]format=rgba,fade=t=in:st={start}:d=0.15:alpha=1,"
+            f"[{first_sub + i}:v]format=rgba,fade=t=in:st={start}:d=0.15:alpha=1,"
             f"fade=t=out:st={end - 0.15}:d=0.15:alpha=1[s{i}];"
-            f"[{last}][s{i}]overlay=enable='between(t,{start},{end})'[b{i + 2}];"
+            f"[{last}][s{i}]overlay=enable='between(t,{start},{end})'[t{i}];"
         )
-        last = f"b{i + 2}"
+        last = f"t{i}"
     fc += f"[{last}]format=yuv420p[v]"
     video = out_dir / "video.mp4"
     subprocess.run([
