@@ -363,6 +363,7 @@ TIMELINE = [
     "turchak_1",
     "milosavljevic",
     (0.0, SRC_CUTS[0]),          # Zeidel, Hutkai
+    "caruntu",
     "turchak_2",
     (SRC_CUTS[0], SRC_CUTS[1]),  # Hodlevskyi, Rees
     "turchak",
@@ -371,23 +372,31 @@ TIMELINE = [
 
 
 def fit_inserts_to_bars():
-    """An insert between two source slices replaces (duration - 2 crossfades)
-    of music; make that a whole number of bars by cutting head silence or
-    holding the last frame (to the nearest video frame)."""
-    for i, it in enumerate(TIMELINE):
-        if not isinstance(it, str) or i == 0 or i == len(TIMELINE) - 1:
+    """A run of inserts between two source slices replaces (their durations -
+    (n + 1) crossfades) of music; make that a whole number of bars by cutting
+    head silence of the run's last insert or holding its last frame (to the
+    nearest video frame)."""
+    i = 0
+    while i < len(TIMELINE):
+        if not isinstance(TIMELINE[i], str):
+            i += 1
             continue
-        if isinstance(TIMELINE[i - 1], str) or isinstance(TIMELINE[i + 1], str):
-            continue
-        cfg = next(c for c in insert_clip.INSERTS if c["name"] == it)
-        d, _, _ = insert_clip.probe(cfg["clip"])
-        gap = d - 2 * INSERT_XFADE
-        options = [n * audio_mix.BAR - gap for n in range(1, 8)]
+        j = i
+        while j < len(TIMELINE) and isinstance(TIMELINE[j], str):
+            j += 1
+        run, i = TIMELINE[i:j], j
+        if j - len(run) == 0 or j == len(TIMELINE):
+            continue  # not between two source slices (music lead-in handles it)
+        cfgs = [next(c for c in insert_clip.INSERTS if c["name"] == n) for n in run]
+        gap = sum(insert_clip.probe(c["clip"])[0] for c in cfgs) - (len(run) + 1) * INSERT_XFADE
+        options = [n * audio_mix.BAR - gap for n in range(1, 12)]
         # prefer cutting at most 0.9 s of head silence, else padding < 0.15 s
         delta = min((x for x in options if -0.9 <= x <= 0.15), key=abs)
         delta = round(delta * FPS) / FPS
+        cfg = cfgs[-1]
         cfg["trim_start" if delta < 0 else "pad_end"] = abs(delta)
-        print(f"{it}: {'trim' if delta < 0 else 'pad'} {abs(delta):.3f}s to fit whole bars")
+        print(f"{'+'.join(run)}: {cfg['name']} {'trim' if delta < 0 else 'pad'} "
+              f"{abs(delta):.3f}s to fit whole bars")
 
 
 def fit_outro_to_bars(insert_durs=None):

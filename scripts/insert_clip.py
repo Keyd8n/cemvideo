@@ -55,6 +55,22 @@ INSERTS = [
         ],
     },
     {
+        "name": "caruntu",
+        "clip": ASSETS / "insert_caruntu.mp4",   # 4.95-14.75 s of the original
+        "speaker": ("Caruntu Mariana", "Production Coordinator", "Hoghiz, Romania"),
+        "lower_third_start": 1.0,
+        "voice_stem": ASSETS / "stems/caruntu/vocals.wav",
+        "noise_stem": ASSETS / "stems/caruntu/no_vocals.wav",
+        "noise_db": -15,
+        # transcribed with Whisper (word timestamps)
+        "subtitles": [
+            (0.25, 4.85, "For me, certification is about so much more",
+             "than earning a certificate or checking a box."),
+            (5.05, 9.55, "It's about growing skills, building confidence",
+             "and creating opportunities to keep learning."),
+        ],
+    },
+    {
         "name": "milosavljevic",
         "clip": ASSETS / "insert_milosavljevic.mp4",
         "speaker": ("Milosavljević Dragan", "Production Coach", "Popovac Plant, Moravacem, Serbia"),
