@@ -152,7 +152,7 @@ def render_frame(t):
 
 
 # ---------------------------------------------------------------- outro
-LOGO_SEC = 5.0
+LOGO_SEC = 4.5   # may grow by < 1 bar so the closing music lands on the beat (fit_outro_to_bars)
 LOGO = Image.open(ASSETS / "cemark_logo_white.png").convert("RGBA")
 LOGO_W = s(640)
 LOGO = LOGO.resize((LOGO_W, round(LOGO.height * LOGO_W / LOGO.width)), Image.LANCZOS)
@@ -197,13 +197,13 @@ def render_logo_card(t):
 
 
 # ------------------------------------------------- closing statement + photo
-STATEMENT_SEC = 16.0        # photo + text card, then 1 s crossfade into the logo card
+STATEMENT_SEC = 12.5        # photo + text card, then 1 s crossfade into the logo card
 OUTRO_SEC = STATEMENT_SEC - 1.0 + LOGO_SEC
 STATEMENT = [  # (appears at, paragraph); *word* = highlighted
-    (1.0, "Certification turns knowledge into proven competence, and competence "
+    (0.6, "Certification turns knowledge into proven competence, and competence "
           "into better production performance."),
-    (6.0, "It is a continuous process, and our development will continue."),
-    (10.0, "Together, we will *keep* *learning* and *keep* *raising* *the* *standard* "
+    (3.4, "It is a continuous process, and our development will continue."),
+    (6.2, "Together, we will *keep* *learning* and *keep* *raising* *the* *standard* "
            "across all our plants."),
 ]
 PANEL_W = s(560)
@@ -264,7 +264,7 @@ def _photo_layer(t):
 def render_statement(t):
     frame = BG_OUTRO.copy().convert("RGBA")
     # photo: fade in and drift in from the right
-    p = ease_out_cubic(progress(t, 0.0, 1.2))
+    p = ease_out_cubic(progress(t, 0.0, 0.8))
     if p > 0:
         ph = _photo_layer(t)
         ph.putalpha(ph.getchannel("A").point(lambda v: int(v * p)))
@@ -273,12 +273,12 @@ def render_statement(t):
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     # accent bar growing alongside the text
-    pb = ease_out_cubic(progress(t, 0.5, 1.0))
+    pb = ease_out_cubic(progress(t, 0.3, 0.8))
     if pb > 0:
         d.rectangle((s(44), ST_TOP, s(44) + s(4), ST_TOP + int(ST_HEIGHT * pb)),
                     fill=LIGHT_BLUE + (255,))
     # label above, small logo below
-    pl = ease_out_cubic(progress(t, 0.6, 0.8))
+    pl = ease_out_cubic(progress(t, 0.3, 0.6))
     if pl > 0:
         d.text((TEXT_X, ST_TOP - s(44)), "  ".join("CRO CERTIFICATION PROGRAM 2026".split()),
                font=FONT_LABEL, fill=LIGHT_BLUE + (int(255 * pl),))
@@ -287,11 +287,11 @@ def render_statement(t):
         layer.alpha_composite(lg, (TEXT_X, H - s(40) - lg.height))
     # paragraphs: fade + rise in; earlier ones dim when the next one arrives
     for pi, (start, _) in enumerate(STATEMENT):
-        pin = ease_out_cubic(progress(t, start, 0.9))
+        pin = ease_out_cubic(progress(t, start, 0.6))
         if pin <= 0:
             continue
         nxt = STATEMENT[pi + 1][0] if pi + 1 < len(STATEMENT) else None
-        dim = 1 - 0.4 * (ease_out_cubic(progress(t, nxt, 0.8)) if nxt else 0)
+        dim = 1 - 0.4 * (ease_out_cubic(progress(t, nxt, 0.6)) if nxt else 0)
         dy = int(s(14) * (1 - pin))
         for wpi, x, y, w, font, col in ST_WORDS:
             if wpi == pi:
@@ -349,10 +349,10 @@ def ensure_stems():
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(SRC), "-vn", "-ac", "2",
                         "-ar", "44100", str(wav)], check=True)
         tmp = OUT / "demucs"
-        subprocess.run(["python3", "-m", "demucs", "--two-stems=vocals", "-n", "htdemucs",
+        subprocess.run(["python3", "-m", "demucs", "--two-stems=vocals", "-n", "htdemucs_ft",
                         "-d", "cpu", "-o", str(tmp), str(wav)], check=True)
         for name in ("vocals.wav", "no_vocals.wav"):
-            (tmp / "htdemucs/source" / name).replace(STEMS / name)
+            (tmp / "htdemucs_ft/source" / name).replace(STEMS / name)
     return wav, STEMS / "vocals.wav", STEMS / "no_vocals.wav"
 
 
@@ -379,6 +379,8 @@ def fit_inserts_to_bars():
             continue
         if isinstance(TIMELINE[i - 1], str) or isinstance(TIMELINE[i + 1], str):
             continue
+        if i == len(TIMELINE) - 2:
+            continue  # the last insert is under the closing music (fit_outro_to_bars)
         cfg = next(c for c in insert_clip.INSERTS if c["name"] == it)
         d, _, _ = insert_clip.probe(cfg["clip"])
         gap = d - 2 * INSERT_XFADE
@@ -388,6 +390,22 @@ def fit_inserts_to_bars():
         delta = round(delta * FPS) / FPS
         cfg["trim_start" if delta < 0 else "pad_end"] = abs(delta)
         print(f"{it}: {'trim' if delta < 0 else 'pad'} {abs(delta):.3f}s to fit whole bars")
+
+
+def fit_outro_to_bars(insert_durs):
+    """The closing music runs from the last insert to the end of the video and
+    ends with the source's own clean finale. Hold the logo card a little longer
+    (< 1 bar) so the jump back in the music at the last cut is whole bars."""
+    global LOGO_SEC, OUTRO_SEC
+    LOGO_SEC, OUTRO_SEC = 4.5, STATEMENT_SEC - 1.0 + 4.5
+    items, _, total = layout(insert_durs)
+    last_src = [it for it in items if it["kind"] == "src"][-2]
+    e = last_src["start"] + last_src["dur"]
+    shift = total - e - (video_duration(SRC) - last_src["b"])
+    extra = round((math.ceil(shift / audio_mix.BAR) * audio_mix.BAR - shift) * FPS) / FPS
+    LOGO_SEC += extra
+    OUTRO_SEC += extra
+    print(f"outro: {OUTRO_SEC:.3f}s (logo hold +{extra:.3f}s for whole bars)")
 
 
 def layout(insert_durs):
@@ -469,7 +487,6 @@ if __name__ == "__main__":
     intro, outro = OUT / f"intro{SUFFIX}.mp4", OUT / f"outro{SUFFIX}.mp4"
     final = OUT / f"Sertification_Program_2026_with_intro{SUFFIX}.mp4"
     render_clip(intro, INTRO_SEC, render_frame)
-    render_clip(outro, OUTRO_SEC, render_outro_frame)
 
     src_wav, vocals, music = ensure_stems()
     voice_lufs = float(audio_mix.lufs(vocals)["input_i"])
@@ -478,6 +495,8 @@ if __name__ == "__main__":
     for cfg in insert_clip.INSERTS:
         video, voice, dur = insert_clip.build(cfg, OUT / f"insert{SUFFIX}", voice_lufs)
         built[cfg["name"]], voices[cfg["name"]] = (video, dur), voice
+    fit_outro_to_bars({k: d for k, (_, d) in built.items()})
+    render_clip(outro, OUTRO_SEC, render_outro_frame)
 
     items, t_outro, total = layout({k: d for k, (_, d) in built.items()})
     audio = audio_mix.mix(
