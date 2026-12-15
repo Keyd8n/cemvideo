@@ -135,6 +135,10 @@ def build(cfg, out_dir, voice_lufs):
     out_dir = out_dir / cfg["name"]
     out_dir.mkdir(parents=True, exist_ok=True)
     dur, cw, ch = probe(cfg["clip"])
+    # optional retiming (see make_intro.fit_inserts_to_bars): cut silence at the
+    # head, or hold the last frame a moment longer
+    trim, pad = cfg.get("trim_start", 0.0), cfg.get("pad_end", 0.0)
+    dur = dur - trim + pad
     # use the AI-upscaled picture (scripts/upscale.py) when rendering above 720p
     up = ASSETS / "upscaled" / cfg["clip"].name
     ai = SC > 1 and up.exists()
@@ -142,23 +146,25 @@ def build(cfg, out_dir, voice_lufs):
     subs = [subtitle_png(a, b, out_dir / f"sub_{i}.png")
             for i, (_, _, a, b) in enumerate(cfg["subtitles"])]
 
-    inputs = ["-i", str(picture)]
-    fc = frame_filter(cw, ch, ai)
+    inputs = ["-ss", f"{trim:.3f}", "-i", str(picture)]
+    fc = frame_filter(cw, ch, ai).replace(
+        "[b0];", f",tpad=stop_mode=clone:stop_duration={pad + 0.1:.3f}[b0];")
     last = "b0"
     if cfg.get("speaker"):
         lt = lower_thirds.render_one(cfg["speaker"], out_dir / "lower_third.mov")
         lt_y = lower_thirds.BOTTOM_Y - lower_thirds.PLATE_H
         inputs += ["-i", str(lt)]
         fc += (
-            f"[1:v]setpts=PTS-STARTPTS+{cfg['lower_third_start']}/TB[lt];"
+            f"[1:v]setpts=PTS-STARTPTS+{cfg['lower_third_start'] - trim}/TB[lt];"
             f"[b0][lt]overlay=x={lower_thirds.POS_X}:y={lt_y}:eof_action=pass[b1];"
         )
         last = "b1"
-    first_sub = len(inputs) // 2
+    first_sub = inputs.count("-i")
     for p in subs:
         inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.3f}", "-i", str(p)]
 
     for i, (start, end, *_) in enumerate(cfg["subtitles"]):
+        start, end = max(start - trim, 0.0), end - trim
         fc += (
             f"[{first_sub + i}:v]format=rgba,fade=t=in:st={start}:d=0.15:alpha=1,"
             f"fade=t=out:st={end - 0.15}:d=0.15:alpha=1[s{i}];"
@@ -180,15 +186,16 @@ def build(cfg, out_dir, voice_lufs):
              "acompressor=threshold=-24dB:ratio=3:attack=10:release=200:makeup=2,"
              f"loudnorm=I={voice_lufs:.1f}:TP=-2:LRA=7,aresample=44100")
     if "voice_stem" in cfg:
-        src = ["-i", str(cfg["voice_stem"]), "-i", str(cfg["noise_stem"])]
+        src = ["-ss", f"{trim:.3f}", "-i", str(cfg["voice_stem"]),
+               "-ss", f"{trim:.3f}", "-i", str(cfg["noise_stem"])]
         af = ["-filter_complex",
               f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[v];"
               f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
               f"volume={cfg['noise_db']}dB[n];"
-              f"[v][n]amix=inputs=2:normalize=0,{chain}"]
+              f"[v][n]amix=inputs=2:normalize=0,{chain},apad"]
     else:
-        src = ["-i", str(cfg["clip"])]
-        af = ["-vn", "-af", f"aformat=sample_rates=44100:channel_layouts=stereo,{chain}"]
+        src = ["-ss", f"{trim:.3f}", "-i", str(cfg["clip"])]
+        af = ["-vn", "-af", f"aformat=sample_rates=44100:channel_layouts=stereo,{chain},apad"]
     voice = out_dir / "voice.wav"
     subprocess.run(["ffmpeg", "-y", "-v", "error", *src, *af, "-t", f"{dur:.3f}",
                     "-c:a", "pcm_s16le", str(voice)], check=True)

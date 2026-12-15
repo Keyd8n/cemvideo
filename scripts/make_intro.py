@@ -370,6 +370,26 @@ TIMELINE = [
 ]
 
 
+def fit_inserts_to_bars():
+    """An insert between two source slices replaces (duration - 2 crossfades)
+    of music; make that a whole number of bars by cutting head silence or
+    holding the last frame (to the nearest video frame)."""
+    for i, it in enumerate(TIMELINE):
+        if not isinstance(it, str) or i == 0 or i == len(TIMELINE) - 1:
+            continue
+        if isinstance(TIMELINE[i - 1], str) or isinstance(TIMELINE[i + 1], str):
+            continue
+        cfg = next(c for c in insert_clip.INSERTS if c["name"] == it)
+        d, _, _ = insert_clip.probe(cfg["clip"])
+        gap = d - 2 * INSERT_XFADE
+        options = [n * audio_mix.BAR - gap for n in range(1, 8)]
+        # prefer cutting at most 0.9 s of head silence, else padding < 0.15 s
+        delta = min((x for x in options if -0.9 <= x <= 0.15), key=abs)
+        delta = round(delta * FPS) / FPS
+        cfg["trim_start" if delta < 0 else "pad_end"] = abs(delta)
+        print(f"{it}: {'trim' if delta < 0 else 'pad'} {abs(delta):.3f}s to fit whole bars")
+
+
 def layout(insert_durs):
     """Place every TIMELINE item. Returns (items, t_outro, total) where items are
     dicts with kind/start/dur (+ name or src slice)."""
@@ -453,6 +473,7 @@ if __name__ == "__main__":
 
     src_wav, vocals, music = ensure_stems()
     voice_lufs = float(audio_mix.lufs(vocals)["input_i"])
+    fit_inserts_to_bars()
     built, voices = {}, {}
     for cfg in insert_clip.INSERTS:
         video, voice, dur = insert_clip.build(cfg, OUT / f"insert{SUFFIX}", voice_lufs)
@@ -460,9 +481,9 @@ if __name__ == "__main__":
 
     items, t_outro, total = layout({k: d for k, (_, d) in built.items()})
     audio = audio_mix.mix(
-        OUT / "soundtrack.wav", vocals=vocals, music=music,
+        OUT / "soundtrack.wav", source_audio=src_wav, vocals=vocals, music=music,
         voices=[(voices[it["name"]], it["start"]) for it in items if it["kind"] == "insert"],
         src_slices=[(it["a"], it["b"], it["start"]) for it in items if it["kind"] == "src"],
-        music_from=items[0]["start"], t_outro=t_outro, total=total)
+        total=total)
     join(intro, built, outro, audio, final, lower_thirds.render_all(OUT / f"lower_thirds{SUFFIX}"))
     print("done:", final)

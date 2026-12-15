@@ -1,11 +1,14 @@
 """Build the full soundtrack with numpy so every layer lands sample-exact.
 
-The source audio is split by Demucs into voices and background music. Voices
-(source slices and inserted clips) are placed where their pictures are; the
-music is one continuous bed under everything, end-aligned with the video so
-its finale lands on the closing statement and logo. Where the bed is longer than
-the source music, a musically repeating span (period BAR_PERIOD, found by
-cross-correlation) is looped in front, with in-phase crossfades.
+Under the source speakers the ORIGINAL audio is used untouched. Demucs'
+separated music (which has artifacts where voices were removed) is only used
+under the inserted clips, where their own voice masks it:
+
+* before the first source slice the music is run backwards in time by a
+  multiple of its repeat period and handed over, in phase, to the original;
+* an insert placed at a source cut T repeats the music that led up to T, so
+  it ends exactly where the original resumes. Those inserts are retimed (see
+  make_intro.fit_inserts_to_bars) so that repeat is a whole number of bars.
 """
 import json
 import subprocess
@@ -15,7 +18,10 @@ import numpy as np
 import soundfile as sf
 
 SR = 44100
-BAR_PERIOD = 18.2859    # music repeat period (found by cross-correlation)
+BAR_PERIOD = 18.2859    # music repeat period, 8 bars (found by cross-correlation)
+BAR = BAR_PERIOD / 8
+JOIN_AT, JOIN_LEN = 3.0, 0.4  # hand-over into the original, seconds into the source
+XF = 0.5                      # audio crossfade at every cut (= video crossfade)
 MUSIC_FIRST = 3.0       # the stem is (near) silent before this
 
 
@@ -45,69 +51,77 @@ def lufs(path):
     return json.loads(out[out.rindex("{"):])
 
 
-def best_period(mono, s0):
-    """Exact repeat length near BAR_PERIOD for the span starting at s0 (sec)."""
-    a = mono[int(s0 * SR): int((s0 + 3) * SR)]
+def lead_offset(mus, lead):
+    """k * BAR_PERIOD, refined to the sample, for a music lead of `lead` s."""
+    k = 1
+    while k * BAR_PERIOD - lead < MUSIC_FIRST:
+        k += 1
+    mono = mus.mean(1)
+    a = mono[int(JOIN_AT * SR): int((JOIN_AT + 3) * SR)]
     best = (-2.0, 0)
     for d in range(-int(0.05 * SR), int(0.05 * SR)):
-        i = int((s0 + BAR_PERIOD) * SR) + d
+        i = int((JOIN_AT + k * BAR_PERIOD) * SR) + d
         b = mono[i:i + len(a)]
         c = float(np.dot(a, b) / np.sqrt(np.dot(a, a) * np.dot(b, b)))
         best = max(best, (c, d))
-    return best[0], int(BAR_PERIOD * SR) + best[1]
+    print(f"music lead: {lead:.2f}s, offset {k} x {BAR_PERIOD}s, join correlation {best[0]:.3f}")
+    return k * BAR_PERIOD + best[1] / SR
 
 
-def music_bed(mus, length):
-    """Continuous music of `length` samples ending with the end of the stem."""
-    mono = mus.mean(1)
-    if length <= len(mus) - int(MUSIC_FIRST * SR):
-        return mus[-length:]
-    # pick the loop start with the most seamless repeat
-    corr, s0 = max((best_period(mono, s)[0], s) for s in np.arange(MUSIC_FIRST, 8.0, 0.25))
-    _, per = best_period(mono, s0)
-    i0, xf = int(s0 * SR), int(0.25 * SR)
-    loop, tail = mus[i0:i0 + per], mus[i0:]
-    n = int(np.ceil((length - len(tail)) / per))
-    print(f"music: looping {per / SR:.3f}s from {s0:.2f}s x{n}, seam correlation {corr:.3f}")
-    bed = tail.copy()
-    for _ in range(n):  # prepend one loop at a time, crossfading over the seam
-        head = loop.copy()
-        bed[:xf] = head[-xf:] * ramp(xf, False) + bed[:xf] * ramp(xf)
-        bed = np.concatenate([head[:-xf], bed])
-    return bed[-length:]
+def env(n, fade_in=0, fade_out=0):
+    g = np.ones((n, 1))
+    if fade_in:
+        g[:fade_in] *= ramp(fade_in)
+    if fade_out:
+        g[-fade_out:] *= ramp(fade_out, False)
+    return g
 
 
-def mix(out_wav, *, vocals, music, voices, src_slices, music_from, t_outro, total):
+def mix(out_wav, *, source_audio, vocals, music, voices, src_slices, total):
     """voices: [(wav, start)] of inserted clips; src_slices: [(a, b, start)] of
-    the source video; music_from: where the bed starts; t_outro: outro start."""
+    the source video in edit order (contiguous: each slice starts where the
+    previous one ended)."""
     track = np.zeros((int(total * SR) + SR, 2))
-    voc, mus = load(vocals), load(music)
-    fade = int(0.25 * SR)
+    src, voc, mus = load(source_audio), load(vocals), load(music)
+    xf = int(XF * SR)
 
     # 1. inserted speakers' voices, gain-matched to the source speakers
     target = float(lufs(vocals)["input_i"])
     for path, at in voices:
         vo = load(path)
         match = 10 ** ((target - float(lufs(path)["input_i"])) / 20)
-        g = np.full((len(vo), 1), match); g[-int(0.3 * SR):] *= ramp(int(0.3 * SR), False)
-        place(track, vo, at, g)
+        place(track, vo * match, at, env(len(vo), 0, int(0.3 * SR)))
 
-    # 2. source voices, slice by slice, with short fades at the cuts
-    for a, b, at in src_slices:
-        v = voc[int(a * SR): int(b * SR)]
-        g = np.ones((len(v), 1))
-        if a > 0:
-            g[:fade] *= ramp(fade)
-        g[-fade:] *= ramp(fade, False)
-        place(track, v, at, g)
+    # 2. lead-in: music under the inserts before the first source slice
+    a0, b0, t0 = src_slices[0]
+    t_first = min(at for _, at in voices) if voices else t0
+    if t_first < t0:
+        j0, jn = int(JOIN_AT * SR), int(JOIN_LEN * SR)
+        off = lead_offset(mus, t0 - t_first)
+        m = mus[int((t_first - t0 + off) * SR): int((off + JOIN_AT + JOIN_LEN) * SR)]
+        place(track, m, t_first, env(len(m), int(0.8 * SR), jn))
+        v = voc[: j0 + jn]                      # the source's own music starts late
+        place(track, v, t0, env(len(v), 0, jn))
+        first_from = JOIN_AT
+    else:
+        first_from = a0
 
-    # 3. one continuous music bed ending with the video, so the music's finale
-    #    plays under the closing statement and logo
-    bed = music_bed(mus, int((total - music_from) * SR))
-    g = np.ones((len(bed), 1))
-    g[: int(0.8 * SR)] *= ramp(int(0.8 * SR))          # fade in under the intro crossfade
-    g[-int(1.5 * SR):] *= ramp(int(1.5 * SR), False)    # fade out with the picture
-    place(track, bed, music_from, g)
+    # 3. original audio of every source slice, crossfaded at the cuts
+    for k, (a, b, at) in enumerate(src_slices):
+        start = first_from if k == 0 else a
+        s = src[int(start * SR): int(b * SR)]
+        last = k == len(src_slices) - 1
+        fin = int(JOIN_LEN * SR) if (k == 0 and first_from > a) else (xf if k else 0)
+        place(track, s, at + (start - a), env(len(s), fin, 0 if last else xf))
+
+    # 4. music under inserts that sit between two slices: repeat what led up to
+    #    the cut T, so it lands back on T exactly where the original resumes
+    for (a, b, at), (a2, _, at2) in zip(src_slices, src_slices[1:]):
+        T, e = b, at + (b - a)                   # cut point, its output time
+        gap = at2 - e                            # music time to fill (whole bars)
+        print(f"insert at {T:.2f}s: gap {gap:.3f}s = {gap / BAR:.2f} bars")
+        m = mus[int((T - gap - XF) * SR): int((T + XF) * SR)]
+        place(track, m, e - XF, env(len(m), xf, xf))
 
     track = track[: int(total * SR)]
     raw = Path(out_wav).with_name("mix_raw.wav")
