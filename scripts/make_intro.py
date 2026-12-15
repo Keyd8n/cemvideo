@@ -197,7 +197,7 @@ def render_logo_card(t):
 
 
 # ------------------------------------------------- closing statement + photo
-STATEMENT_SEC = 12.5        # photo + text card, then 1 s crossfade into the logo card
+STATEMENT_SEC = 11.5        # photo + text card, then 1 s crossfade into the logo card
 OUTRO_SEC = STATEMENT_SEC - 1.0 + LOGO_SEC
 STATEMENT = [  # (appears at, paragraph); *word* = highlighted
     (0.6, "Certification turns knowledge into proven competence, and competence "
@@ -379,8 +379,6 @@ def fit_inserts_to_bars():
             continue
         if isinstance(TIMELINE[i - 1], str) or isinstance(TIMELINE[i + 1], str):
             continue
-        if i == len(TIMELINE) - 2:
-            continue  # the last insert is under the closing music (fit_outro_to_bars)
         cfg = next(c for c in insert_clip.INSERTS if c["name"] == it)
         d, _, _ = insert_clip.probe(cfg["clip"])
         gap = d - 2 * INSERT_XFADE
@@ -392,20 +390,15 @@ def fit_inserts_to_bars():
         print(f"{it}: {'trim' if delta < 0 else 'pad'} {abs(delta):.3f}s to fit whole bars")
 
 
-def fit_outro_to_bars(insert_durs):
-    """The closing music runs from the last insert to the end of the video and
-    ends with the source's own clean finale. Hold the logo card a little longer
-    (< 1 bar) so the jump back in the music at the last cut is whole bars."""
+def fit_outro_to_bars(insert_durs=None):
+    """Closing music = the group-photo audio with one bar looped, so the outro
+    lasts a whole number of bars (+ the crossfade); the logo card absorbs it."""
     global LOGO_SEC, OUTRO_SEC
-    LOGO_SEC, OUTRO_SEC = 4.5, STATEMENT_SEC - 1.0 + 4.5
-    items, _, total = layout(insert_durs)
-    last_src = [it for it in items if it["kind"] == "src"][-2]
-    e = last_src["start"] + last_src["dur"]
-    shift = total - e - (video_duration(SRC) - last_src["b"])
-    extra = round((math.ceil(shift / audio_mix.BAR) * audio_mix.BAR - shift) * FPS) / FPS
-    LOGO_SEC += extra
-    OUTRO_SEC += extra
-    print(f"outro: {OUTRO_SEC:.3f}s (logo hold +{extra:.3f}s for whole bars)")
+    want = STATEMENT_SEC - 1.0 + 4.5
+    bars = round((want - XFADE_SEC) / audio_mix.BAR)
+    OUTRO_SEC = round((bars * audio_mix.BAR + XFADE_SEC) * FPS) / FPS
+    LOGO_SEC = OUTRO_SEC - STATEMENT_SEC + 1.0
+    print(f"outro: {OUTRO_SEC:.3f}s = {bars} bars + crossfade (logo {LOGO_SEC:.2f}s)")
 
 
 def layout(insert_durs):
