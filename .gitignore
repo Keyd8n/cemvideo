@@ -1,5 +1,3 @@
 output/*
 !output/Sertification_Program_2026_with_intro.mp4
 __pycache__/
-assets/upscaled/*.partial
-assets/upscaled/

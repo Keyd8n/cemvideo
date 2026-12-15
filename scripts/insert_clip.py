@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 FONTS = ASSETS / "fonts"
 
-NATALIYA = ("Turchak Nataliya", "HR Project Manager, Industrial", "Podilskiy Cement JSC")
+NATALIYA = ("Turchak Nataliya", "HR Project Manager", "CEMARK, Podilskiy Cement JSC")
 
 # "speaker": lower-third shown from "lower_third_start" s (None = no lower-third)
 # "subtitles": (start, end, line1, line2) — timed to the pauses in the speech
@@ -57,7 +57,7 @@ INSERTS = [
     {
         "name": "milosavljevic",
         "clip": ASSETS / "insert_milosavljevic.mp4",
-        "speaker": ("Milosavljević Dragan", "Production Coach", "Popovac Plant, Moravacem"),
+        "speaker": ("Milosavljević Dragan", "Production Coach", "Popovac Plant, Moravacem, Serbia"),
         "lower_third_start": 1.0,
         # Demucs-separated voice / plant noise; the noise is kept quietly for ambience
         "voice_stem": ASSETS / "stems/milosavljevic/vocals.wav",

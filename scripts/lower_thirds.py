@@ -24,9 +24,9 @@ WHITE = (255, 255, 255)
 
 # (source-video time in seconds when the lower-third appears, name, role, company)
 SPEAKERS = [
-    (1.5, "Zeidel Aleksandra", "Kierownik Jakości, Jakości", "Cement Ożarów S.A."),
-    (11.9, "Hutkai David", "Dispatch supervisor", "Turňa nad Bodvou Cement Plant"),
-    (31.9, "Hodlevskyi Andriy", "Kiln Coach Engineer, Production", "Podilskyi Cement JSC"),
+    (1.5, "Zeidel Aleksandra", "Kierownik Jakości, Jakości", "Cement Ożarów S.A., Poland"),
+    (11.9, "Hutkai David", "Dispatch supervisor", "Turňa nad Bodvou Cement Plant, Slovakia"),
+    (31.9, "Hodlevskyi Andriy", "Kiln Coach Engineer, Production", "Podilskyi Cement JSC, Ukraine"),
     (49.9, "Rees Ethan", "Process Coach, Cement & Lime", "Tarmac, England"),
 ]
 

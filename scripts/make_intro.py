@@ -152,7 +152,7 @@ def render_frame(t):
 
 
 # ---------------------------------------------------------------- outro
-OUTRO_SEC = 5.0
+LOGO_SEC = 5.0
 LOGO = Image.open(ASSETS / "cemark_logo_white.png").convert("RGBA")
 LOGO_W = s(640)
 LOGO = LOGO.resize((LOGO_W, round(LOGO.height * LOGO_W / LOGO.width)), Image.LANCZOS)
@@ -162,7 +162,7 @@ OUTRO_TEXT = "CRO CERTIFICATION PROGRAM 2026"
 BG_OUTRO = make_background()
 
 
-def render_outro_frame(t):
+def render_logo_card(t):
     frame = BG_OUTRO.copy().convert("RGBA")
 
     # logo: fade in, rise and settle with a slight scale-up
@@ -192,8 +192,124 @@ def render_outro_frame(t):
         frame.alpha_composite(layer)
 
     # fade to black at the very end
-    fade = 1 - progress(t, OUTRO_SEC - 0.9, 0.9) ** 2
+    fade = 1 - progress(t, LOGO_SEC - 0.9, 0.9) ** 2
     return (np.asarray(frame.convert("RGB"), np.float32) * fade).astype(np.uint8)
+
+
+# ------------------------------------------------- closing statement + photo
+STATEMENT_SEC = 16.0        # photo + text card, then 1 s crossfade into the logo card
+OUTRO_SEC = STATEMENT_SEC - 1.0 + LOGO_SEC
+STATEMENT = [  # (appears at, paragraph); *word* = highlighted
+    (1.0, "Certification turns knowledge into proven competence, and competence "
+          "into better production performance."),
+    (6.0, "It is a continuous process, and our development will continue."),
+    (10.0, "Together, we will *keep* *learning* and *keep* *raising* *the* *standard* "
+           "across all our plants."),
+]
+PANEL_W = s(560)
+TEXT_X, TEXT_W = s(72), s(420)
+PHOTO_X, PHOTO_RAMP = PANEL_W - s(50), s(70)  # photo starts here, soft left edge
+F_LIGHT = str(ASSETS / "fonts/Montserrat-Light.ttf")
+FONT_ST = ImageFont.truetype(F_LIGHT, s(23))
+FONT_ST_HI = ImageFont.truetype(F_SEMI, s(23))
+FONT_LABEL = ImageFont.truetype(F_SEMI, s(14))
+LINE_H, PARA_GAP = s(34), s(24)
+PHOTO = Image.open(ASSETS / "outro_group_photo.png").convert("RGB")
+PHOTO_FOCUS = (845, 650)    # centre of the group in the photo
+SMALL_LOGO = LOGO.resize((s(170), round(LOGO.height * s(170) / LOGO.width)), Image.LANCZOS)
+
+
+def _layout_statement():
+    """Word boxes for every paragraph: [(para, x, y, word, font, colour)]."""
+    d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    space = d.textlength(" ", font=FONT_ST)
+    words, y = [], 0
+    for pi, (_, text) in enumerate(STATEMENT):
+        x = 0
+        for raw in text.split():
+            hi = raw.startswith("*")
+            w = raw.strip("*")
+            font = FONT_ST_HI if hi else FONT_ST
+            wl = d.textlength(w, font=font)
+            if x and x + wl > TEXT_W:
+                x, y = 0, y + LINE_H
+            words.append((pi, x, y, w, font, LIGHT_BLUE if hi else WHITE))
+            x += wl + space
+        y += LINE_H + PARA_GAP
+    height = y - PARA_GAP
+    top = (H - height) // 2 + s(10)
+    return [(pi, TEXT_X + x, top + y, w, f, c) for pi, x, y, w, f, c in words], top, height
+
+
+ST_WORDS, ST_TOP, ST_HEIGHT = _layout_statement()
+
+
+def _photo_layer(t):
+    """Right-hand photo with a slow push-in, blended into the panel."""
+    pw = W - PHOTO_X
+    aspect = pw / H
+    ch = 1190 / (1 + 0.06 * progress(t, 0, STATEMENT_SEC))
+    cw = ch * aspect
+    fx, fy = PHOTO_FOCUS
+    x0 = min(max(fx - cw / 2, 0), PHOTO.width - cw)
+    y0 = min(max(fy - ch / 2, 0), PHOTO.height - ch)
+    img = PHOTO.resize((pw, H), Image.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch)).convert("RGBA")
+    ramp = np.linspace(0, 1, PHOTO_RAMP) ** 1.5
+    a = np.ones((H, pw), np.float32)
+    a[:, :PHOTO_RAMP] = ramp[None, :]
+    img.putalpha(Image.fromarray((a * 255).astype(np.uint8)))
+    return img
+
+
+def render_statement(t):
+    frame = BG_OUTRO.copy().convert("RGBA")
+    # photo: fade in and drift in from the right
+    p = ease_out_cubic(progress(t, 0.0, 1.2))
+    if p > 0:
+        ph = _photo_layer(t)
+        ph.putalpha(ph.getchannel("A").point(lambda v: int(v * p)))
+        frame.alpha_composite(ph, (PHOTO_X + int(s(40) * (1 - p)), 0))
+
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    # accent bar growing alongside the text
+    pb = ease_out_cubic(progress(t, 0.5, 1.0))
+    if pb > 0:
+        d.rectangle((s(44), ST_TOP, s(44) + s(4), ST_TOP + int(ST_HEIGHT * pb)),
+                    fill=LIGHT_BLUE + (255,))
+    # label above, small logo below
+    pl = ease_out_cubic(progress(t, 0.6, 0.8))
+    if pl > 0:
+        d.text((TEXT_X, ST_TOP - s(44)), "  ".join("CRO CERTIFICATION PROGRAM 2026".split()),
+               font=FONT_LABEL, fill=LIGHT_BLUE + (int(255 * pl),))
+        lg = SMALL_LOGO.copy()
+        lg.putalpha(lg.getchannel("A").point(lambda v: int(v * pl)))
+        layer.alpha_composite(lg, (TEXT_X, H - s(40) - lg.height))
+    # paragraphs: fade + rise in; earlier ones dim when the next one arrives
+    for pi, (start, _) in enumerate(STATEMENT):
+        pin = ease_out_cubic(progress(t, start, 0.9))
+        if pin <= 0:
+            continue
+        nxt = STATEMENT[pi + 1][0] if pi + 1 < len(STATEMENT) else None
+        dim = 1 - 0.4 * (ease_out_cubic(progress(t, nxt, 0.8)) if nxt else 0)
+        dy = int(s(14) * (1 - pin))
+        for wpi, x, y, w, font, col in ST_WORDS:
+            if wpi == pi:
+                d.text((x, y + dy), w, font=font, fill=col + (int(255 * pin * dim),))
+    frame.alpha_composite(layer)
+    return np.asarray(frame.convert("RGB"))
+
+
+def render_outro_frame(t):
+    """Statement card, crossfading (1 s) into the CEMARK logo card."""
+    x0 = STATEMENT_SEC - 1.0
+    if t < x0:
+        return render_statement(t)
+    logo = render_logo_card(t - x0)
+    if t >= STATEMENT_SEC:
+        return logo
+    k = (t - x0) / 1.0
+    return (render_statement(t) * (1 - k) + logo * k).astype(np.uint8)
 
 
 def render_clip(path, seconds, frame_fn):
@@ -240,14 +356,46 @@ def ensure_stems():
     return wav, STEMS / "vocals.wav", STEMS / "no_vocals.wav"
 
 
-def join(intro, inserts, outro, audio, final, lower_thirds=()):
-    """inserts: [(video_path, duration), ...] placed between intro and source."""
-    starts, t_src, t_outro, _ = timeline([d for _, d in inserts])
-    n_ins = len(inserts)
-    src_idx = 1 + n_ins
+# Edit order between intro and outro: an insert name (insert_clip.INSERTS) or a
+# (start, end) slice of the source video, cut at its own scene changes.
+SRC_CUTS = (31.1, 84.5667)  # Hodlevskyi starts / final group photo starts
+TIMELINE = [
+    "turchak_1",
+    "milosavljevic",
+    (0.0, SRC_CUTS[0]),          # Zeidel, Hutkai
+    "turchak_2",
+    (SRC_CUTS[0], SRC_CUTS[1]),  # Hodlevskyi, Rees
+    "turchak",
+    (SRC_CUTS[1], None),         # group photo
+]
+
+
+def layout(insert_durs):
+    """Place every TIMELINE item. Returns (items, t_outro, total) where items are
+    dicts with kind/start/dur (+ name or src slice)."""
+    src_len = video_duration(SRC)
+    items, t = [], INTRO_SEC - XFADE_SEC
+    for i, it in enumerate(TIMELINE):
+        if isinstance(it, str):
+            d = insert_durs[it]
+            items.append({"kind": "insert", "name": it, "start": t, "dur": d})
+        else:
+            a, b = it[0], src_len if it[1] is None else it[1]
+            d = b - a
+            items.append({"kind": "src", "a": a, "b": b, "start": t, "dur": d})
+        t += d - (XFADE_SEC if i == len(TIMELINE) - 1 else INSERT_XFADE)
+    return items, t, t + OUTRO_SEC
+
+
+def join(intro, built, outro, audio, final, lower_thirds=()):
+    """built: {insert name: (video_path, duration)}."""
+    items, t_outro, _ = layout({k: d for k, (_, d) in built.items()})
+    names = [it["name"] for it in items if it["kind"] == "insert"]
+    slices = [it for it in items if it["kind"] == "src"]
+    src_idx = 1 + len(names)
     lt_inputs = []
     sharpen = ",unsharp=5:5:0.5:5:5:0.0" if SC > 1 else ""
-    fc = f"[{src_idx}:v]settb=AVTB,fps={FPS},scale={W}:{H}:flags=lanczos{sharpen},setsar=1[s0];"
+    fc = f"[{src_idx}:v]settb=1/{FPS},fps={FPS},scale={W}:{H}:flags=lanczos{sharpen},setsar=1[s0];"
     for i, (path, start, x, y) in enumerate(lower_thirds):
         lt_inputs += ["-i", str(path)]
         fc += (
@@ -255,27 +403,38 @@ def join(intro, inserts, outro, audio, final, lower_thirds=()):
             f"[s{i}][lt{i}]overlay=x={x}:y={y}:eof_action=pass:format=auto[s{i + 1}];"
         )
     out_idx = src_idx + 1 + len(lower_thirds)
-    fc += f"[s{len(lower_thirds)}]format=yuv420p[vs];"
-    fc += f"[0:v]settb=AVTB,fps={FPS},format=yuv420p[x0];"
-    for i in range(n_ins):
-        fc += f"[{1 + i}:v]settb=AVTB,fps={FPS},format=yuv420p[i{i}];"
-    fc += f"[{out_idx}:v]settb=AVTB,fps={FPS},format=yuv420p[vo];"
-    # chain: intro -> insert 1 -> ... -> source -> outro
-    segs = [f"i{i}" for i in range(n_ins)] + ["vs", "vo"]
-    offs = starts + [t_src, t_outro]
-    durs = [XFADE_SEC] + [INSERT_XFADE] * n_ins + [XFADE_SEC]
+    fc += f"[s{len(lower_thirds)}]format=yuv420p,split={len(slices)}" + "".join(
+        f"[sp{j}]" for j in range(len(slices))) + ";"
+    for j, it in enumerate(slices):
+        fc += (f"[sp{j}]trim=start={it['a']:.4f}:end={it['b']:.4f},"
+               f"setpts=PTS-STARTPTS,settb=1/{FPS}[src{j}];")
+    fc += f"[0:v]settb=1/{FPS},fps={FPS},format=yuv420p[x0];"
+    for i in range(len(names)):
+        fc += f"[{1 + i}:v]settb=1/{FPS},fps={FPS},format=yuv420p[i{i}];"
+    fc += f"[{out_idx}:v]settb=1/{FPS},fps={FPS},format=yuv420p[vo];"
+
+    segs, offs, durs = [], [], []
+    ni = nj = 0
+    for k, it in enumerate(items):
+        if it["kind"] == "insert":
+            segs.append(f"i{ni}"); ni += 1
+        else:
+            segs.append(f"src{nj}"); nj += 1
+        offs.append(it["start"])
+        durs.append(XFADE_SEC if k == 0 else INSERT_XFADE)
+    segs.append("vo"); offs.append(t_outro); durs.append(XFADE_SEC)
     last = "x0"
     for k, (seg, off, d) in enumerate(zip(segs, offs, durs)):
         out = "vv" if k == len(segs) - 1 else f"x{k + 1}"
         fc += f"[{last}][{seg}]xfade=transition=fade:duration={d}:offset={off:.3f}[{out}];"
         last = out
     # 1080p: crop the 1972 px wide layout to 16:9 for YouTube
-    fc += f"[vv]crop=1920:1080:{(W - 1920) // 2}:0[v];" if W > 1920 else "[vv]null[v];"
-    ins_inputs = [a for p, _ in inserts for a in ("-i", str(p))]
+    fc += f"[vv]crop=1920:1080:{(W - 1920) // 2}:0[v]" if W > 1920 else "[vv]null[v]"
+    ins_inputs = [a for n in names for a in ("-i", str(built[n][0]))]
     subprocess.run([
         "ffmpeg", "-y", "-v", "error", "-i", str(intro), *ins_inputs, "-i", str(SRC),
         *lt_inputs, "-i", str(outro), "-i", str(audio),
-        "-filter_complex", fc.rstrip(";"), "-map", "[v]", "-map", f"{out_idx + 1}:a",
+        "-filter_complex", fc, "-map", "[v]", "-map", f"{out_idx + 1}:a",
         *(["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-profile:v", "high",
             "-bf", "2", "-g", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "384k"]
           if SC > 1 else
@@ -283,18 +442,6 @@ def join(intro, inserts, outro, audio, final, lower_thirds=()):
            "-c:a", "aac", "-b:a", "192k"]),
         "-shortest", "-movflags", "+faststart", str(final),
     ], check=True)
-
-
-def timeline(insert_durs):
-    """Return (insert start times, source start, outro start, total length)."""
-    t = INTRO_SEC - XFADE_SEC
-    starts = []
-    for d in insert_durs:
-        starts.append(t)
-        t += d - INSERT_XFADE
-    t_src = t
-    t_outro = t_src + video_duration(SRC) - XFADE_SEC
-    return starts, t_src, t_outro, t_outro + OUTRO_SEC
 
 
 if __name__ == "__main__":
@@ -306,12 +453,16 @@ if __name__ == "__main__":
 
     src_wav, vocals, music = ensure_stems()
     voice_lufs = float(audio_mix.lufs(vocals)["input_i"])
-    built = [insert_clip.build(cfg, OUT / f"insert{SUFFIX}", voice_lufs) for cfg in insert_clip.INSERTS]
+    built, voices = {}, {}
+    for cfg in insert_clip.INSERTS:
+        video, voice, dur = insert_clip.build(cfg, OUT / f"insert{SUFFIX}", voice_lufs)
+        built[cfg["name"]], voices[cfg["name"]] = (video, dur), voice
 
-    starts, t_src, t_outro, total = timeline([d for _, _, d in built])
-    audio = audio_mix.mix(OUT / "soundtrack.wav", source_audio=src_wav, vocals=vocals,
-                          music=music, voices=[(v, t) for (_, v, _), t in zip(built, starts)],
-                          t_src=t_src, t_outro=t_outro, total=total)
-    join(intro, [(p, d) for p, _, d in built], outro, audio, final,
-         lower_thirds.render_all(OUT / f"lower_thirds{SUFFIX}"))
+    items, t_outro, total = layout({k: d for k, (_, d) in built.items()})
+    audio = audio_mix.mix(
+        OUT / "soundtrack.wav", vocals=vocals, music=music,
+        voices=[(voices[it["name"]], it["start"]) for it in items if it["kind"] == "insert"],
+        src_slices=[(it["a"], it["b"], it["start"]) for it in items if it["kind"] == "src"],
+        music_from=items[0]["start"], t_outro=t_outro, total=total)
+    join(intro, built, outro, audio, final, lower_thirds.render_all(OUT / f"lower_thirds{SUFFIX}"))
     print("done:", final)
