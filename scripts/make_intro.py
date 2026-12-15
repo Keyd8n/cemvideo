@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+import lower_thirds
+
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 OUT = ROOT / "output"
@@ -164,18 +166,29 @@ def render_intro(path):
         raise SystemExit("ffmpeg failed while encoding intro")
 
 
-def join(intro, final):
+def join(intro, final, lower_thirds=()):
     offset = INTRO_SEC - XFADE_SEC
+    # Speaker lower-thirds are overlaid on the source video (its own timeline)
+    lt_inputs = []
+    lt_filters = f"[1:v]settb=AVTB,fps={FPS},scale={W}:{H},setsar=1[s0];"
+    for i, (path, start, x, y) in enumerate(lower_thirds):
+        idx = i + 2
+        lt_inputs += ["-i", str(path)]
+        lt_filters += (
+            f"[{idx}:v]setpts=PTS-STARTPTS+{start}/TB[lt{i}];"
+            f"[s{i}][lt{i}]overlay=x={x}:y={y}:eof_action=pass:format=auto[s{i + 1}];"
+        )
     fc = (
+        lt_filters
+        + f"[s{len(lower_thirds)}]format=yuv420p[v1];"
         f"[0:v]settb=AVTB,fps={FPS},format=yuv420p[v0];"
-        f"[1:v]settb=AVTB,fps={FPS},scale={W}:{H},setsar=1,format=yuv420p[v1];"
         f"[v0][v1]xfade=transition=fade:duration={XFADE_SEC}:offset={offset}[v];"
         f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[a0];"
         f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo[a1];"
         f"[a0][a1]acrossfade=d={XFADE_SEC}:c1=tri:c2=tri[a]"
     )
     subprocess.run([
-        "ffmpeg", "-y", "-v", "error", "-i", str(intro), "-i", str(SRC),
+        "ffmpeg", "-y", "-v", "error", "-i", str(intro), "-i", str(SRC), *lt_inputs,
         "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
         "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(final),
@@ -187,5 +200,5 @@ if __name__ == "__main__":
     intro = OUT / "intro.mp4"
     final = OUT / "Sertification_Program_2026_with_intro.mp4"
     render_intro(intro)
-    join(intro, final)
+    join(intro, final, lower_thirds.render_all(OUT / "lower_thirds"))
     print("done:", final)
