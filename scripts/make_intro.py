@@ -239,44 +239,54 @@ def ensure_stems():
     return wav, STEMS / "vocals.wav", STEMS / "no_vocals.wav"
 
 
-def join(intro, insert_video, insert_dur, outro, audio, final, lower_thirds=()):
-    o1 = INTRO_SEC - XFADE_SEC
-    o2 = o1 + insert_dur - INSERT_XFADE
-    o3 = o2 + video_duration(SRC) - XFADE_SEC
-    # Speaker lower-thirds are overlaid on the source video (its own timeline)
+def join(intro, inserts, outro, audio, final, lower_thirds=()):
+    """inserts: [(video_path, duration), ...] placed between intro and source."""
+    starts, t_src, t_outro, _ = timeline([d for _, d in inserts])
+    n_ins = len(inserts)
+    src_idx = 1 + n_ins
     lt_inputs = []
-    lt_filters = f"[2:v]settb=AVTB,fps={FPS},scale={W}:{H},setsar=1[s0];"
+    fc = f"[{src_idx}:v]settb=AVTB,fps={FPS},scale={W}:{H},setsar=1[s0];"
     for i, (path, start, x, y) in enumerate(lower_thirds):
         lt_inputs += ["-i", str(path)]
-        lt_filters += (
-            f"[{i + 3}:v]setpts=PTS-STARTPTS+{start}/TB[lt{i}];"
+        fc += (
+            f"[{src_idx + 1 + i}:v]setpts=PTS-STARTPTS+{start}/TB[lt{i}];"
             f"[s{i}][lt{i}]overlay=x={x}:y={y}:eof_action=pass:format=auto[s{i + 1}];"
         )
-    n_out = len(lower_thirds) + 3
-    fc = (
-        lt_filters
-        + f"[s{len(lower_thirds)}]format=yuv420p[vs];"
-        f"[0:v]settb=AVTB,fps={FPS},format=yuv420p[v0];"
-        f"[1:v]settb=AVTB,fps={FPS},format=yuv420p[vi];"
-        f"[{n_out}:v]settb=AVTB,fps={FPS},format=yuv420p[vo];"
-        f"[v0][vi]xfade=transition=fade:duration={XFADE_SEC}:offset={o1:.3f}[x1];"
-        f"[x1][vs]xfade=transition=fade:duration={INSERT_XFADE}:offset={o2:.3f}[x2];"
-        f"[x2][vo]xfade=transition=fade:duration={XFADE_SEC}:offset={o3:.3f}[v]"
-    )
+    out_idx = src_idx + 1 + len(lower_thirds)
+    fc += f"[s{len(lower_thirds)}]format=yuv420p[vs];"
+    fc += f"[0:v]settb=AVTB,fps={FPS},format=yuv420p[x0];"
+    for i in range(n_ins):
+        fc += f"[{1 + i}:v]settb=AVTB,fps={FPS},format=yuv420p[i{i}];"
+    fc += f"[{out_idx}:v]settb=AVTB,fps={FPS},format=yuv420p[vo];"
+    # chain: intro -> insert 1 -> ... -> source -> outro
+    segs = [f"i{i}" for i in range(n_ins)] + ["vs", "vo"]
+    offs = starts + [t_src, t_outro]
+    durs = [XFADE_SEC] + [INSERT_XFADE] * n_ins + [XFADE_SEC]
+    last = "x0"
+    for k, (seg, off, d) in enumerate(zip(segs, offs, durs)):
+        out = "v" if k == len(segs) - 1 else f"x{k + 1}"
+        fc += f"[{last}][{seg}]xfade=transition=fade:duration={d}:offset={off:.3f}[{out}];"
+        last = out
+    ins_inputs = [a for p, _ in inserts for a in ("-i", str(p))]
     subprocess.run([
-        "ffmpeg", "-y", "-v", "error", "-i", str(intro), "-i", str(insert_video), "-i", str(SRC),
+        "ffmpeg", "-y", "-v", "error", "-i", str(intro), *ins_inputs, "-i", str(SRC),
         *lt_inputs, "-i", str(outro), "-i", str(audio),
-        "-filter_complex", fc, "-map", "[v]", "-map", f"{n_out + 1}:a",
+        "-filter_complex", fc.rstrip(";"), "-map", "[v]", "-map", f"{out_idx + 1}:a",
         "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(final),
     ], check=True)
 
 
-def timeline(insert_dur):
-    o1 = INTRO_SEC - XFADE_SEC
-    o2 = o1 + insert_dur - INSERT_XFADE
-    o3 = o2 + video_duration(SRC) - XFADE_SEC
-    return o1, o2, o3, o3 + OUTRO_SEC
+def timeline(insert_durs):
+    """Return (insert start times, source start, outro start, total length)."""
+    t = INTRO_SEC - XFADE_SEC
+    starts = []
+    for d in insert_durs:
+        starts.append(t)
+        t += d - INSERT_XFADE
+    t_src = t
+    t_outro = t_src + video_duration(SRC) - XFADE_SEC
+    return starts, t_src, t_outro, t_outro + OUTRO_SEC
 
 
 if __name__ == "__main__":
@@ -287,13 +297,13 @@ if __name__ == "__main__":
     render_clip(outro, OUTRO_SEC, render_outro_frame)
 
     src_wav, vocals, music = ensure_stems()
-    voice_lufs = audio_mix.lufs(vocals)["input_i"]
-    ins_video, ins_voice, ins_dur = insert_clip.build(OUT / "insert", float(voice_lufs))
+    voice_lufs = float(audio_mix.lufs(vocals)["input_i"])
+    built = [insert_clip.build(cfg, OUT / "insert", voice_lufs) for cfg in insert_clip.INSERTS]
 
-    t_voice, t_src, t_outro, total = timeline(ins_dur)
+    starts, t_src, t_outro, total = timeline([d for _, _, d in built])
     audio = audio_mix.mix(OUT / "soundtrack.wav", source_audio=src_wav, vocals=vocals,
-                          music=music, voice=ins_voice, t_voice=t_voice, t_src=t_src,
-                          t_outro=t_outro, total=total)
-    join(intro, ins_video, ins_dur, outro, audio, final,
+                          music=music, voices=[(v, t) for (_, v, _), t in zip(built, starts)],
+                          t_src=t_src, t_outro=t_outro, total=total)
+    join(intro, [(p, d) for p, _, d in built], outro, audio, final,
          lower_thirds.render_all(OUT / "lower_thirds"))
     print("done:", final)

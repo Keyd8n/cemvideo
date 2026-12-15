@@ -1,10 +1,11 @@
 """Build the full soundtrack with numpy so every layer lands sample-exact.
 
-The source's background music (Demucs 'no_vocals' stem) is a loop with a
-period of LOOP_PERIOD seconds, so we can run it *backwards in time* under the
-inserted clip: music at output time u = stem[(u - source_start) + LOOP_PERIOD].
-Near the start of the source it is crossfaded, in phase, into the original
-audio, so the music plays continuously with no audible seam.
+The source's background music (Demucs 'no_vocals' stem) repeats every
+BAR_PERIOD seconds, so we can run it *backwards in time* under the inserted
+clips: music at output time u = stem[(u - source_start) + k * BAR_PERIOD], with
+the smallest k that keeps us out of the silent start of the stem. k*BAR_PERIOD
+is refined by cross-correlation so the hand-over into the original audio, a
+few seconds into the source, is in phase and has no audible seam.
 """
 import json
 import subprocess
@@ -14,7 +15,8 @@ import numpy as np
 import soundfile as sf
 
 SR = 44100
-LOOP_PERIOD = 18.2859   # two 4-bar loops, found by cross-correlation
+BAR_PERIOD = 18.2859    # music repeat period (found by cross-correlation)
+MUSIC_FIRST = 3.0       # the stem is (near) silent before this
 JOIN_AT, JOIN_LEN = 3.0, 0.4  # seconds into the source where we hand over
 
 
@@ -44,19 +46,42 @@ def lufs(path):
     return json.loads(out[out.rindex("{"):])
 
 
-def mix(out_wav, *, source_audio, vocals, music, voice, t_voice, t_src, t_outro, total):
+def loop_offset(mus, lead):
+    """k * BAR_PERIOD, refined to the sample, for a music lead of `lead` s."""
+    k = 1
+    while k * BAR_PERIOD - lead < MUSIC_FIRST:
+        k += 1
+    mono = mus.mean(1)
+    a = mono[int(JOIN_AT * SR): int((JOIN_AT + 3) * SR)]
+    best = (-2.0, 0)
+    for d in range(-int(0.05 * SR), int(0.05 * SR)):
+        i = int((JOIN_AT + k * BAR_PERIOD) * SR) + d
+        b = mono[i:i + len(a)]
+        c = float(np.dot(a, b) / np.sqrt(np.dot(a, a) * np.dot(b, b)))
+        best = max(best, (c, d))
+    print(f"music: lead {lead:.2f}s, offset {k} x {BAR_PERIOD}s, join correlation {best[0]:.3f}")
+    return k * BAR_PERIOD + best[1] / SR
+
+
+def mix(out_wav, *, source_audio, vocals, music, voices, t_src, t_outro, total):
+    """voices: [(voice_wav, start_sec), ...] of the inserted clips, in order."""
     track = np.zeros((int(total * SR) + SR, 2))
-    src, voc, mus, vo = load(source_audio), load(vocals), load(music), load(voice)
+    src, voc, mus = load(source_audio), load(vocals), load(music)
     j0, jn = int(JOIN_AT * SR), int(JOIN_LEN * SR)
 
-    # 1. inserted speaker's voice, gain-matched to the source speakers
-    match = 10 ** ((float(lufs(vocals)["input_i"]) - float(lufs(voice)["input_i"])) / 20)
-    g = np.full((len(vo), 1), match); g[-int(0.3 * SR):] *= ramp(int(0.3 * SR), False)
-    place(track, vo, t_voice, g)
+    # 1. inserted speakers' voices, gain-matched to the source speakers
+    target = float(lufs(vocals)["input_i"])
+    for path, at in voices:
+        vo = load(path)
+        match = 10 ** ((target - float(lufs(path)["input_i"])) / 20)
+        g = np.full((len(vo), 1), match); g[-int(0.3 * SR):] *= ramp(int(0.3 * SR), False)
+        place(track, vo, at, g)
 
-    # 2. looped music from the start of the insert up to the hand-over point
-    m_start = (t_voice - t_src) + LOOP_PERIOD
-    m = mus[int(m_start * SR): int((LOOP_PERIOD + JOIN_AT + JOIN_LEN) * SR)]
+    # 2. continuous music from the first insert up to the hand-over point
+    t_voice = voices[0][1]
+    offset = loop_offset(mus, t_src - t_voice)
+    m_start = (t_voice - t_src) + offset
+    m = mus[int(m_start * SR): int((offset + JOIN_AT + JOIN_LEN) * SR)]
     g = np.ones((len(m), 1))
     g[: int(0.8 * SR)] *= ramp(int(0.8 * SR))          # fade in under the intro crossfade
     g[-jn:] *= ramp(jn, False)

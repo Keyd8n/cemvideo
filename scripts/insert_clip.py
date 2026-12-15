@@ -1,16 +1,16 @@
-"""Prepare an extra speaker clip to be inserted between the intro and the
-first speaker of the source video.
+"""Prepare extra speaker clips inserted between the intro and the first
+speaker of the source video (in the order of INSERTS).
 
-* scales/crops to the main video size (lanczos + light sharpening)
-* burns in subtitles in the same look as the source video
-* adds the speaker lower-third
-* cleans up the voice and lays the source's background music (separated
-  with Demucs) underneath, so the music runs continuously into the source.
+* landscape clips are scaled/cropped to the main frame; vertical clips are
+  centred on a blurred, enlarged copy of themselves
+* subtitles are burned in with the same look as the source video
+* the speaker lower-third is added
+* the voice is cleaned up and loudness-matched; the background music is laid
+  underneath later by audio_mix, so it runs continuously into the source.
 """
 import subprocess
 from pathlib import Path
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import lower_thirds
@@ -19,13 +19,36 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 FONTS = ASSETS / "fonts"
 
-CLIP = ASSETS / "insert_turchak.mp4"
-SPEAKER = ("Turchak Nataliya", "HR Project Manager, Industrial", "Podilskiy Cement JSC")
-LOWER_THIRD_START = 1.0
-# (start, end, line1, line2) — timed to the pauses in the speech
-SUBTITLES = [
-    (1.10, 5.60, "Now 8 plants take part in", "this certification"),
-    (5.80, 8.45, "and we see great improvements", "at each location"),
+INSERTS = [
+    {
+        "name": "turchak",
+        "clip": ASSETS / "insert_turchak.mp4",
+        "speaker": ("Turchak Nataliya", "HR Project Manager, Industrial", "Podilskiy Cement JSC"),
+        "lower_third_start": 1.0,
+        # (start, end, line1, line2) — timed to the pauses in the speech
+        "subtitles": [
+            (1.10, 5.60, "Now 8 plants take part in", "this certification"),
+            (5.80, 8.45, "and we see great improvements", "at each location"),
+        ],
+    },
+    {
+        "name": "milosavljevic",
+        "clip": ASSETS / "insert_milosavljevic.mp4",
+        "speaker": ("Milosavljević Dragan", "Production Coach", "Popovac Plant, Moravacem"),
+        "lower_third_start": 1.0,
+        # Demucs-separated voice / plant noise; the noise is kept quietly for ambience
+        "voice_stem": ASSETS / "stems/milosavljevic/vocals.wav",
+        "noise_stem": ASSETS / "stems/milosavljevic/no_vocals.wav",
+        "noise_db": -18,
+        # transcribed with Whisper (word timestamps), names corrected
+        "subtitles": [
+            (1.00, 6.00, "Hello everyone, I'm Dragan, production", "coach from Moravacem, Popovac."),
+            (6.80, 10.20, "I'm happy to be part", "of this project"),
+            (10.22, 15.40, "and share experience with colleagues", "from other seven plants and my team."),
+            (16.30, 18.80, "It brings valuable knowledge", ""),
+            (18.86, 22.60, "and we have already received", "positive feedback from all teams."),
+        ],
+    },
 ]
 
 W, H, FPS = 1314, 720, 30
@@ -51,37 +74,58 @@ def subtitle_png(line1, line2, path):
     return path
 
 
-def duration(path):
-    return float(subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-        capture_output=True, text=True, check=True).stdout)
+def probe(path):
+    """Return (duration, displayed_width, displayed_height) honouring rotation."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=width,height:stream_side_data=rotation:format=duration", "-of", "default=nw=1",
+         str(path)], capture_output=True, text=True, check=True).stdout
+    kv = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+    w, h = int(kv["width"]), int(kv["height"])
+    if abs(int(float(kv.get("rotation", 0)))) in (90, 270):
+        w, h = h, w
+    return float(kv["duration"]), w, h
 
 
-def build(out_dir, voice_lufs):
-    """Render the prepared clip (video only) and its cleaned-up voice track.
+def frame_filter(w, h):
+    """ffmpeg filter that turns input 0 into a 1314x720 frame labelled [b0]."""
+    if w / h >= 1.2:  # landscape: fill and crop
+        return (f"[0:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={W}:{H},unsharp=5:5:0.6:5:5:0.0,setsar=1[b0];")
+    # vertical / square: sharp clip centred over a blurred, darkened fill
+    return (
+        f"[0:v]fps={FPS},split[fg0][bg0];"
+        f"[bg0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+        f"gblur=sigma=40,eq=brightness=-0.08:saturation=0.85[bg];"
+        f"[fg0]scale=-2:{H}:flags=lanczos,unsharp=5:5:0.4:5:5:0.0[fg];"
+        f"[bg][fg]overlay=x=(W-w)/2:y=0,setsar=1[b0];"
+    )
+
+
+def build(cfg, out_dir, voice_lufs):
+    """Render one prepared clip (video only) and its cleaned-up voice track.
 
     voice_lufs: loudness to match the voices of the source video
     Returns (video_path, voice_wav_path, duration).
     """
+    out_dir = out_dir / cfg["name"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    dur = duration(CLIP)
-    lt = lower_thirds.render_one(SPEAKER, out_dir / "lower_third_insert.mov")
+    dur, cw, ch = probe(cfg["clip"])
+    lt = lower_thirds.render_one(cfg["speaker"], out_dir / "lower_third.mov")
     lt_y = lower_thirds.BOTTOM_Y - lower_thirds.PLATE_H
-    subs = [subtitle_png(a, b, out_dir / f"sub_{i}.png") for i, (_, _, a, b) in enumerate(SUBTITLES)]
+    subs = [subtitle_png(a, b, out_dir / f"sub_{i}.png")
+            for i, (_, _, a, b) in enumerate(cfg["subtitles"])]
 
-    inputs = ["-i", str(CLIP), "-i", str(lt)]
+    inputs = ["-i", str(cfg["clip"]), "-i", str(lt)]
     for p in subs:
         inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.3f}", "-i", str(p)]
 
-    # fill the 1314x720 frame (crops the 1.5% aspect difference), sharpen a little
-    fc = (
-        f"[0:v]fps={FPS},scale={W}:-2:flags=lanczos,crop={W}:{H},"
-        f"unsharp=5:5:0.6:5:5:0.0,setsar=1[b0];"
-        f"[1:v]setpts=PTS-STARTPTS+{LOWER_THIRD_START}/TB[lt];"
+    fc = frame_filter(cw, ch) + (
+        f"[1:v]setpts=PTS-STARTPTS+{cfg['lower_third_start']}/TB[lt];"
         f"[b0][lt]overlay=x={lower_thirds.POS_X}:y={lt_y}:eof_action=pass[b1];"
     )
     last = "b1"
-    for i, (start, end, *_) in enumerate(SUBTITLES):
+    for i, (start, end, *_) in enumerate(cfg["subtitles"]):
         fc += (
             f"[{2 + i}:v]format=rgba,fade=t=in:st={start}:d=0.15:alpha=1,"
             f"fade=t=out:st={end - 0.15}:d=0.15:alpha=1[s{i}];"
@@ -89,22 +133,30 @@ def build(out_dir, voice_lufs):
         )
         last = f"b{i + 2}"
     fc += f"[{last}]format=yuv420p[v]"
-    video = out_dir / "insert_video.mp4"
+    video = out_dir / "video.mp4"
     subprocess.run([
         "ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", fc,
         "-map", "[v]", "-t", f"{dur:.3f}", "-an",
         "-c:v", "libx264", "-preset", "slow", "-crf", "14", "-pix_fmt", "yuv420p", str(video),
     ], check=True)
 
-    # voice: rumble cut, light denoise, less mud, more presence, gentle compression
-    voice = out_dir / "insert_voice.wav"
-    subprocess.run([
-        "ffmpeg", "-y", "-v", "error", "-i", str(CLIP), "-vn", "-af",
-        "aformat=sample_rates=44100:channel_layouts=stereo,"
-        "highpass=f=90,afftdn=nr=10:nf=-45,"
-        "equalizer=f=250:t=q:w=1:g=-2,equalizer=f=3500:t=q:w=1:g=3,"
-        "acompressor=threshold=-24dB:ratio=3:attack=10:release=200:makeup=2,"
-        f"loudnorm=I={voice_lufs:.1f}:TP=-2:LRA=7,aresample=44100",
-        "-t", f"{dur:.3f}", "-c:a", "pcm_s16le", str(voice),
-    ], check=True)
+    # voice: (optionally separated from noise) rumble cut, light denoise, less mud,
+    # more presence, gentle compression
+    chain = ("highpass=f=90,afftdn=nr=10:nf=-45,"
+             "equalizer=f=250:t=q:w=1:g=-2,equalizer=f=3500:t=q:w=1:g=3,"
+             "acompressor=threshold=-24dB:ratio=3:attack=10:release=200:makeup=2,"
+             f"loudnorm=I={voice_lufs:.1f}:TP=-2:LRA=7,aresample=44100")
+    if "voice_stem" in cfg:
+        src = ["-i", str(cfg["voice_stem"]), "-i", str(cfg["noise_stem"])]
+        af = ["-filter_complex",
+              f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[v];"
+              f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+              f"volume={cfg['noise_db']}dB[n];"
+              f"[v][n]amix=inputs=2:normalize=0,{chain}"]
+    else:
+        src = ["-i", str(cfg["clip"])]
+        af = ["-vn", "-af", f"aformat=sample_rates=44100:channel_layouts=stereo,{chain}"]
+    voice = out_dir / "voice.wav"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", *src, *af, "-t", f"{dur:.3f}",
+                    "-c:a", "pcm_s16le", str(voice)], check=True)
     return video, voice, dur
