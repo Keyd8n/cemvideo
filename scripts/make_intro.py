@@ -1,5 +1,5 @@
 """Render a ~5 s branded intro (CEMARK brand book colours + Montserrat)
-and join it to the source video with a crossfade.
+plus a CEMARK logo outro, and join them to the source video with crossfades.
 
 Usage: python3 scripts/make_intro.py
 Output: output/intro.mp4, output/Sertification_Program_2026_with_intro.mp4
@@ -148,26 +148,79 @@ def render_frame(t):
     return out.astype(np.uint8)
 
 
-def render_intro(path):
-    n = int(INTRO_SEC * FPS)
+# ---------------------------------------------------------------- outro
+OUTRO_SEC = 5.0
+LOGO = Image.open(ASSETS / "cemark_logo_white.png").convert("RGBA")
+LOGO_W = 640
+LOGO = LOGO.resize((LOGO_W, round(LOGO.height * LOGO_W / LOGO.width)), Image.LANCZOS)
+LOGO_CY = 300
+FONT_OUTRO = ImageFont.truetype(F_SEMI, 26)
+OUTRO_TEXT = "CRO CERTIFICATION PROGRAM 2026"
+BG_OUTRO = make_background()
+
+
+def render_outro_frame(t):
+    frame = BG_OUTRO.copy().convert("RGBA")
+
+    # logo: fade in, rise and settle with a slight scale-up
+    p = ease_out_cubic(progress(t, 0.6, 1.1))
+    if p > 0:
+        s = 0.92 + 0.08 * p + 0.02 * progress(t, 1.7, 2.6)
+        lw, lh = int(LOGO.width * s), int(LOGO.height * s)
+        logo = LOGO.resize((lw, lh), Image.LANCZOS)
+        logo.putalpha(logo.getchannel("A").point(lambda v: int(v * p)))
+        frame.alpha_composite(logo, (int(W / 2 - lw / 2), int(LOGO_CY - lh / 2 + 20 * (1 - p))))
+
+    # divider line + program name
+    line_y = LOGO_CY + LOGO.height // 2 + 55
+    pl = ease_out_cubic(progress(t, 1.4, 0.7))
+    if pl > 0:
+        half = 130 * pl
+        ImageDraw.Draw(frame).rectangle((W / 2 - half, line_y, W / 2 + half, line_y + 3),
+                                        fill=LIGHT_BLUE + (255,))
+    pt = ease_out_cubic(progress(t, 1.6, 0.7))
+    if pt > 0:
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        spaced = OUTRO_TEXT.replace(" ", "  ")
+        tw = d.textlength(spaced, font=FONT_OUTRO)
+        d.text((W / 2 - tw / 2, line_y + 28 + 15 * (1 - pt)), spaced, font=FONT_OUTRO,
+               fill=WHITE + (int(230 * pt),))
+        frame.alpha_composite(layer)
+
+    # fade to black at the very end
+    fade = 1 - progress(t, OUTRO_SEC - 0.9, 0.9) ** 2
+    return (np.asarray(frame.convert("RGB"), np.float32) * fade).astype(np.uint8)
+
+
+def render_clip(path, seconds, frame_fn):
+    n = int(seconds * FPS)
     cmd = [
         "ffmpeg", "-y", "-v", "error",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
         "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
-        "-t", str(INTRO_SEC),
+        "-t", str(seconds),
         "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k", "-shortest", str(path),
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     for i in range(n):
-        proc.stdin.write(render_frame(i / FPS).tobytes())
+        proc.stdin.write(frame_fn(i / FPS).tobytes())
     proc.stdin.close()
     if proc.wait():
-        raise SystemExit("ffmpeg failed while encoding intro")
+        raise SystemExit(f"ffmpeg failed while encoding {path}")
 
 
-def join(intro, final, lower_thirds=()):
+def video_duration(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "format=duration",
+         "-of", "csv=p=0", str(path)], capture_output=True, text=True, check=True).stdout
+    return float(out.strip())
+
+
+def join(intro, outro, final, lower_thirds=()):
     offset = INTRO_SEC - XFADE_SEC
+    offset2 = offset + video_duration(SRC) - XFADE_SEC
     # Speaker lower-thirds are overlaid on the source video (its own timeline)
     lt_inputs = []
     lt_filters = f"[1:v]settb=AVTB,fps={FPS},scale={W}:{H},setsar=1[s0];"
@@ -178,17 +231,22 @@ def join(intro, final, lower_thirds=()):
             f"[{idx}:v]setpts=PTS-STARTPTS+{start}/TB[lt{i}];"
             f"[s{i}][lt{i}]overlay=x={x}:y={y}:eof_action=pass:format=auto[s{i + 1}];"
         )
+    n_out = len(lower_thirds) + 2  # outro input index
     fc = (
         lt_filters
         + f"[s{len(lower_thirds)}]format=yuv420p[v1];"
         f"[0:v]settb=AVTB,fps={FPS},format=yuv420p[v0];"
-        f"[v0][v1]xfade=transition=fade:duration={XFADE_SEC}:offset={offset}[v];"
+        f"[v0][v1]xfade=transition=fade:duration={XFADE_SEC}:offset={offset}[vx];"
+        f"[{n_out}:v]settb=AVTB,fps={FPS},format=yuv420p[v2];"
+        f"[vx][v2]xfade=transition=fade:duration={XFADE_SEC}:offset={offset2:.3f}[v];"
         f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[a0];"
         f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo[a1];"
-        f"[a0][a1]acrossfade=d={XFADE_SEC}:c1=tri:c2=tri[a]"
+        f"[a0][a1]acrossfade=d={XFADE_SEC}:c1=tri:c2=tri[ax];"
+        f"[{n_out}:a]aformat=sample_rates=44100:channel_layouts=stereo[a2];"
+        f"[ax][a2]acrossfade=d={XFADE_SEC}:c1=tri:c2=tri[a]"
     )
     subprocess.run([
-        "ffmpeg", "-y", "-v", "error", "-i", str(intro), "-i", str(SRC), *lt_inputs,
+        "ffmpeg", "-y", "-v", "error", "-i", str(intro), "-i", str(SRC), *lt_inputs, "-i", str(outro),
         "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
         "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(final),
@@ -199,6 +257,8 @@ if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     intro = OUT / "intro.mp4"
     final = OUT / "Sertification_Program_2026_with_intro.mp4"
-    render_intro(intro)
-    join(intro, final, lower_thirds.render_all(OUT / "lower_thirds"))
+    outro = OUT / "outro.mp4"
+    render_clip(intro, INTRO_SEC, render_frame)
+    render_clip(outro, OUTRO_SEC, render_outro_frame)
+    join(intro, outro, final, lower_thirds.render_all(OUT / "lower_thirds"))
     print("done:", final)
